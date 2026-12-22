@@ -1,0 +1,20 @@
+name: Build Geode iOS Mod
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+
+jobs:
+  build-ios:
+    name: Build iOS
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build for iOS
+        uses: geode-sdk/build-geode-mod-docker@v1
+        with:
+          target: ios
+          sdk: latest
+          upload: true

@@ -1,0 +1,13 @@
+{
+	"geode": "5.11.2",
+	"gd": {
+		"ios": "2.2091",
+		"win": "2.2091",
+		"android": "2.2091"
+	},
+	"id": "firelocked16.minibot",
+	"name": "MiniBot",
+	"version": "v1.0.0",
+	"developer": "firelocked16",
+	"description": "Lightweight frame-accurate macro recorder & player"
+}
