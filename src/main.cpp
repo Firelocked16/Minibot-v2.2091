@@ -346,8 +346,30 @@ protected:
     }
 
     void rebuildCategoryView() {
-        m_contentLayer->removeAllChildrenWithCleanup(true);
+            void addBindToggle(CCMenu* menu, char const* title, float y, bool* target) {
+        auto label = CCLabelBMFont::create(title, "bigFont.fnt");
+        label->setScale(0.38f);
+        label->setAnchorPoint({0.f, 0.5f});
+        label->setPosition({14.f, y});
+        m_contentLayer->addChild(label);
 
+        auto toggler = CCMenuItemToggler::createWithStandardSprites(
+            this, menu_selector(MiniBotStudioPopup::onGenericToggle), 0.65f
+        );
+        toggler->toggle(*target);
+        toggler->setUserData(target);
+        toggler->setPosition({262.f, y});
+        menu->addChild(toggler);
+    }
+
+    void onGenericToggle(CCObject* sender) {
+        if (auto* ptr = static_cast<bool*>(static_cast<CCNode*>(sender)->getUserData())) {
+            *ptr = !*ptr;
+        }
+    }
+
+    void rebuildCategoryView() {
+        m_contentLayer->removeAllChildrenWithCleanup(true);
         for (size_t i = 0; i < m_tabButtons.size(); ++i) {
             bool active = (static_cast<int>(g_state.activeCategory) == static_cast<int>(i));
             m_tabButtons[i]->setColor(active ? ccColor3B{255, 255, 255} : ccColor3B{145, 152, 168});
@@ -359,70 +381,80 @@ protected:
 
         switch (g_state.activeCategory) {
             case StudioCategory::General: {
-                addToggleRow(menu, "Record Macro", 182.f, g_state.mode == BotMode::Record, menu_selector(MiniBotStudioPopup::onToggleRecord));
-                addToggleRow(menu, "Playback Macro", 148.f, g_state.mode == BotMode::Playback, menu_selector(MiniBotStudioPopup::onTogglePlayback));
-                addToggleRow(menu, "Live HUD (CPS & Accuracy)", 114.f, g_state.showHud, menu_selector(MiniBotStudioPopup::onToggleHud));
-                addToggleRow(menu, "Auto Safe Mode", 80.f, g_state.autoSafeMode, menu_selector(MiniBotStudioPopup::onToggleAutoSafe));
+                addToggleRow(menu, "Record Macro", 190.f, g_state.mode == BotMode::Record, menu_selector(MiniBotStudioPopup::onToggleRecord));
+                addToggleRow(menu, "Playback Macro", 162.f, g_state.mode == BotMode::Playback, menu_selector(MiniBotStudioPopup::onTogglePlayback));
+                addBindToggle(menu, "Ignore Input on Playback", 134.f, &g_state.ignoreInputOnPlayback);
+                addBindToggle(menu, "Auto-Save Replay on Win", 106.f, &g_state.autoSaveOnWin);
+                addBindToggle(menu, "Stop Recording on Death", 78.f, &g_state.stopOnDeath);
+                addBindToggle(menu, "Auto Safe Mode", 50.f, &g_state.autoSafeMode);
                 break;
             }
             case StudioCategory::Macros: {
                 auto info = CCLabelBMFont::create(
-                    fmt::format("Active: {} ({} inputs)", g_state.activeReplayFile, g_state.replay.actions.size()).c_str(),
-                    "chatFont.fnt"
+                    fmt::format("Active: {} ({} inputs)", g_state.activeReplayFile, g_state.replay.actions.size()).c_str(), "chatFont.fnt"
                 );
                 info->setScale(0.68f);
                 info->setAnchorPoint({0.f, 0.5f});
-                info->setPosition({14.f, 184.f});
+                info->setPosition({14.f, 188.f});
                 m_contentLayer->addChild(info);
 
-                addActionButton(menu, "Save .gdr2", 68.f, 138.f, menu_selector(MiniBotStudioPopup::onSaveReplay));
-                addActionButton(menu, "Import .gdr2", 206.f, 138.f, menu_selector(MiniBotStudioPopup::onImportReplay));
-                addActionButton(menu, "Clear Macro", 68.f, 94.f, menu_selector(MiniBotStudioPopup::onClearMacro));
+                addActionButton(menu, "Save .gdr2", 76.f, 146.f, menu_selector(MiniBotStudioPopup::onSaveReplay));
+                addActionButton(menu, "Import .gdr2", 214.f, 146.f, menu_selector(MiniBotStudioPopup::onImportReplay));
+                addActionButton(menu, "Clear Macro", 76.f, 104.f, menu_selector(MiniBotStudioPopup::onClearMacro));
+                addActionButton(menu, "Trim Last 10", 214.f, 104.f, menu_selector(MiniBotStudioPopup::onTrimMacro));
                 break;
             }
             case StudioCategory::Physics: {
                 auto speedLbl = CCLabelBMFont::create("Speedhack Multiplier", "bigFont.fnt");
-                speedLbl->setScale(0.38f);
+                speedLbl->setScale(0.36f);
                 speedLbl->setAnchorPoint({0.f, 0.5f});
-                speedLbl->setPosition({14.f, 182.f});
+                speedLbl->setPosition({14.f, 188.f});
                 m_contentLayer->addChild(speedLbl);
 
-                m_speedInput = TextInput::create(92.f, "1.00");
+                m_speedInput = TextInput::create(86.f, "1.00");
                 m_speedInput->setCommonFilter(CommonFilter::Float);
                 m_speedInput->setString(fmt::format("{:.2f}", g_state.speedhack));
-                m_speedInput->setPosition({232.f, 182.f});
+                m_speedInput->setPosition({234.f, 188.f});
                 m_speedInput->setCallback([this](std::string const& text) {
                     if (auto parsed = geode::utils::numFromString<float>(text)) {
-                        g_state.speedhack = std::clamp(*parsed, 0.05f, 10.0f);
-                        refreshStatus(fmt::format("Speedhack set to {:.2f}x", g_state.speedhack));
+                        g_state.speedhack = std::clamp(*parsed, 0.0001f, 100.0f);
+                        refreshStatus(fmt::format("Speedhack set to {:.4f}x", g_state.speedhack));
                     }
                 });
                 m_contentLayer->addChild(m_speedInput);
 
-                addToggleRow(menu, "1-Tick Frame Stepper", 142.f, g_state.frameStepperEnabled, menu_selector(MiniBotStudioPopup::onToggleStepper));
-                addActionButton(menu, "Advance +1 Tick", 146.f, 96.f, menu_selector(MiniBotStudioPopup::onStepTick));
+                addBindToggle(menu, "1-Tick Frame Stepper", 156.f, &g_state.frameStepperEnabled);
+                addBindToggle(menu, "Lock 240Hz Physics Step", 128.f, &g_state.lock240Tps);
+                addBindToggle(menu, "Freeze Player", 100.f, &g_state.freezePlayer);
+                addActionButton(menu, "Advance +1 Tick", 146.f, 56.f, menu_selector(MiniBotStudioPopup::onStepTick));
                 break;
             }
             case StudioCategory::Assists: {
-                addToggleRow(menu, "Noclip", 182.f, g_state.noclip, menu_selector(MiniBotStudioPopup::onToggleNoclip));
-                addToggleRow(menu, "Safe Mode", 148.f, g_state.safeMode, menu_selector(MiniBotStudioPopup::onToggleSafeMode));
-                addToggleRow(menu, "Practice Checkpoint Fix", 114.f, g_state.practiceFix, menu_selector(MiniBotStudioPopup::onTogglePracticeFix));
+                addBindToggle(menu, "Noclip", 190.f, &g_state.noclip);
+                addBindToggle(menu, "No Spikes", 162.f, &g_state.noSpikes);
+                addBindToggle(menu, "No Solids", 134.f, &g_state.noSolids);
+                addBindToggle(menu, "Jump Hack", 106.f, &g_state.jumpHack);
+                addBindToggle(menu, "Safe Mode", 78.f, &g_state.safeMode);
+                addBindToggle(menu, "Practice Checkpoint Fix", 50.f, &g_state.practiceFix);
+                addBindToggle(menu, "Instant Respawn", 22.f, &g_state.instantRespawn);
                 break;
             }
             case StudioCategory::Visuals: {
-                addToggleRow(menu, "Show Player Hitboxes", 182.f, g_state.showHitboxes, menu_selector(MiniBotStudioPopup::onToggleHitboxes));
-                addToggleRow(menu, "Trajectory Preview", 148.f, g_state.trajectoryPreview, menu_selector(MiniBotStudioPopup::onToggleTrajectory));
+                addBindToggle(menu, "Hide Attempts", 190.f, &g_state.hideAttempts);
+                addBindToggle(menu, "Hide Player Trail", 162.f, &g_state.hideTrail);
+                addBindToggle(menu, "Unlock All Icons", 134.f, &g_state.unlockAllIcons);
+                addBindToggle(menu, "Auto Practice Mode", 106.f, &g_state.autoPractice);
+                addBindToggle(menu, "Show Player Hitboxes", 78.f, &g_state.showHitboxes);
+                addBindToggle(menu, "Trajectory Preview", 50.f, &g_state.trajectoryPreview);
                 break;
             }
             case StudioCategory::Replays: {
-                auto dirLabel = CCLabelBMFont::create("Eclipse .gdr2 Replay Storage", "bigFont.fnt");
-                dirLabel->setScale(0.36f);
-                dirLabel->setAnchorPoint({0.f, 0.5f});
-                dirLabel->setPosition({14.f, 182.f});
-                m_contentLayer->addChild(dirLabel);
-
-                addActionButton(menu, "Browse .gdr2 File", 146.f, 134.f, menu_selector(MiniBotStudioPopup::onImportReplay));
-                addActionButton(menu, "Export .gdr2 File", 146.f, 90.f, menu_selector(MiniBotStudioPopup::onExportReplay));
+                addBindToggle(menu, "Enable Top-Right HUD", 190.f, &g_state.showHud);
+                addBindToggle(menu, "HUD: Live CPS", 162.f, &g_state.hudShowCps);
+                addBindToggle(menu, "HUD: Noclip Accuracy", 134.f, &g_state.hudShowAcc);
+                addBindToggle(menu, "HUD: Current Tick", 106.f, &g_state.hudShowTick);
+                addBindToggle(menu, "HUD: Active Speed", 78.f, &g_state.hudShowSpeed);
+                addActionButton(menu, "Instant Complete", 146.f, 36.f, menu_selector(MiniBotStudioPopup::onInstantComplete));
                 break;
             }
         }
@@ -437,10 +469,7 @@ protected:
 
     void onToggleRecord(CCObject*) {
         g_state.mode = (g_state.mode == BotMode::Record) ? BotMode::Disabled : BotMode::Record;
-        if (g_state.mode == BotMode::Record) {
-            g_state.replay.actions.clear();
-            g_state.currentTick = 0;
-        }
+        if (g_state.mode == BotMode::Record) { g_state.replay.actions.clear(); g_state.currentTick = 0; }
         rebuildCategoryView();
         refreshStatus(g_state.mode == BotMode::Record ? "Recording macro..." : "Recording stopped");
     }
@@ -452,22 +481,23 @@ protected:
         refreshStatus(g_state.mode == BotMode::Playback ? "Playback active" : "Playback stopped");
     }
 
-    void onToggleHud(CCObject*) { g_state.showHud = !g_state.showHud; }
-    void onToggleAutoSafe(CCObject*) { g_state.autoSafeMode = !g_state.autoSafeMode; }
-    void onToggleStepper(CCObject*) {
-        g_state.frameStepperEnabled = !g_state.frameStepperEnabled;
-        refreshStatus(g_state.frameStepperEnabled ? "Frame Stepper armed (1 tick/step)" : "Frame Stepper disabled");
-    }
     void onStepTick(CCObject*) {
         g_state.frameStepperEnabled = true;
         g_state.stepPending = true;
         refreshStatus(fmt::format("Stepped to tick {}", g_state.currentTick + 1));
     }
-    void onToggleNoclip(CCObject*) { g_state.noclip = !g_state.noclip; }
-    void onToggleSafeMode(CCObject*) { g_state.safeMode = !g_state.safeMode; }
-    void onTogglePracticeFix(CCObject*) { g_state.practiceFix = !g_state.practiceFix; }
-    void onToggleHitboxes(CCObject*) { g_state.showHitboxes = !g_state.showHitboxes; }
-    void onToggleTrajectory(CCObject*) { g_state.trajectoryPreview = !g_state.trajectoryPreview; }
+
+    void onInstantComplete(CCObject*) {
+        if (auto pl = PlayLayer::get()) { this->onClose(nullptr); pl->playEndAnimationToPos({0.f, 0.f}); }
+    }
+
+    void onTrimMacro(CCObject*) {
+        if (g_state.replay.actions.size() > 10) g_state.replay.actions.resize(g_state.replay.actions.size() - 10);
+        else g_state.replay.actions.clear();
+        rebuildCategoryView();
+        refreshStatus("Trimmed last 10 inputs");
+    }
+
 
     void onClearMacro(CCObject*) {
         g_state.replay.actions.clear();
