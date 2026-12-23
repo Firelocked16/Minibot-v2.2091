@@ -703,8 +703,9 @@ class $modify(MiniBotPlayLayerHook, PlayLayer) {
 
 // GJBaseGameLayer hook to capture inputs for recording & live CPS tracking
 class $modify(MiniBotInputHook, GJBaseGameLayer) {
-    void queueButton(int button, bool push, bool isPlayer2) {
-        GJBaseGameLayer::queueButton(button, push, isPlayer2);
+        void queueButton(int button, bool push, bool isPlayer2, double timestamp) {
+        GJBaseGameLayer::queueButton(button, push, isPlayer2, timestamp);
+
 
         using namespace minibot;
         if (g_state.mode == BotMode::Playback) {
