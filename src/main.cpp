@@ -168,7 +168,7 @@ inline asp::fs::Path getReplaysDirectory() {
     asp::fs::Path dir = Mod::get()->getSaveDir() / "replays";
     (void)geode::utils::file::createDirectoryAll(dir);
     asp::fs::Path placeholder = dir / "autosave.gdr2";
-    if (!asp::fs::exists(placeholder)) {
+         if (!std::ifstream(placeholder.native()).good()) {
         std::ofstream out(placeholder.native(), std::ios::binary);
         if (out.is_open()) {
             const char emptyHeader[26] = {'G', 'D', 'R', '2', 2, 0};
