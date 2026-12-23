@@ -12,6 +12,8 @@
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/async.hpp>
 #include <Geode/loader/SettingV3.hpp>
+#include <Geode/modify/GameStatsManager.hpp>  
+#include <Geode/modify/CCScheduler.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -617,6 +619,7 @@ public:
 } // namespace minibot
 
 // CCScheduler hook for Speedhack & 1-Tick Frame Stepper
+// CCScheduler hook for Speedhack, 240Hz Lock & 1-Tick Frame Stepper
 class $modify(MiniBotSchedulerHook, cocos2d::CCScheduler) {
     void update(float dt) override {
         using namespace minibot;
@@ -628,35 +631,48 @@ class $modify(MiniBotSchedulerHook, cocos2d::CCScheduler) {
             CCScheduler::update(1.0f / 240.0f);
             return;
         }
-        CCScheduler::update(dt * g_state.speedhack);
+        float baseDt = g_state.lock240Tps ? (1.0f / 240.0f) : dt;
+        CCScheduler::update(baseDt * g_state.speedhack);
     }
 };
 
-// PlayLayer hook for Live CPS, Noclip Accuracy HUD, Macro Playback, and Trigger Overlay
+// Unlock All Icons bypass
+class $modify(MiniBotStatsHook, GameStatsManager) {
+    bool isItemUnlocked(UnlockType type, int key) {
+        if (minibot::g_state.unlockAllIcons) return true;
+        return GameStatsManager::isItemUnlocked(type, key);
+    }
+};
+
+// PlayLayer hook for Eclipse Assists, Practice Fix, HUD Labels, Macro Playback & Trigger
 class $modify(MiniBotPlayLayerHook, PlayLayer) {
     struct Fields {
         CCLabelBMFont* m_hudLabel = nullptr;
         bool m_collidedThisTick = false;
     };
 
-       bool init(GJGameLevel* level, bool dontCreateObjects) {
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
 
         using namespace minibot;
         g_state.currentTick = 0;
         g_state.playbackCursor = 0;
+        g_state.checkpoints.clear();
         g_state.resetTelemetry();
+
+        if (g_state.autoPractice && !m_isPracticeMode) {
+            this->togglePracticeMode(true);
+        }
+
         if (level) {
             g_state.replay.levelName = level->m_levelName;
             g_state.replay.levelId = static_cast<uint32_t>(level->m_levelID.value());
         }
 
-        // Attach minimalist white-circle / black-square trigger
         auto trigger = StudioTriggerOverlay::create();
         trigger->setZOrder(1050);
         this->addChild(trigger);
 
-        // Live CPS & Noclip Accuracy HUD
         auto winSize = CCDirector::sharedDirector()->getWinSize();
         m_fields->m_hudLabel = CCLabelBMFont::create("CPS: 0.0 | Acc: 100.00%", "chatFont.fnt");
         m_fields->m_hudLabel->setScale(0.65f);
@@ -680,13 +696,19 @@ class $modify(MiniBotPlayLayerHook, PlayLayer) {
             m_fields->m_collidedThisTick = false;
         }
 
-        // Execute scheduled .gdr2 playback inputs on matching tick
+        if (m_attemptLabel) {
+            m_attemptLabel->setVisible(!g_state.hideAttempts);
+        }
+        if (m_player1 && m_player1->m_regularTrail) {
+            m_player1->m_regularTrail->setVisible(!g_state.hideTrail);
+        }
+
         if (g_state.mode == BotMode::Playback) {
             auto const& actions = g_state.replay.actions;
             while (g_state.playbackCursor < actions.size() &&
                    actions[g_state.playbackCursor].tick <= g_state.currentTick) {
                 auto const& act = actions[g_state.playbackCursor];
-                                GJBaseGameLayer::handleButton(act.down, act.button, !act.player2);
+                GJBaseGameLayer::handleButton(act.down, act.button, !act.player2);
                 ++g_state.playbackCursor;
             }
         }
@@ -696,11 +718,12 @@ class $modify(MiniBotPlayLayerHook, PlayLayer) {
             if (g_state.showHud) {
                 using clock = std::chrono::steady_clock;
                 double nowSec = std::chrono::duration<double>(clock::now().time_since_epoch()).count();
-                float cps = g_state.liveCps(nowSec);
-                float acc = g_state.noclipAccuracy();
-                m_fields->m_hudLabel->setString(
-                    fmt::format("CPS: {:.1f} | Acc: {:.2f}%", cps, acc).c_str()
-                );
+                std::string hud;
+                if (g_state.hudShowCps) hud += fmt::format("CPS: {:.1f}  ", g_state.liveCps(nowSec));
+                if (g_state.hudShowAcc) hud += fmt::format("Acc: {:.2f}%  ", g_state.noclipAccuracy());
+                if (g_state.hudShowTick) hud += fmt::format("Tick: {}  ", g_state.currentTick);
+                if (g_state.hudShowSpeed) hud += fmt::format("{:.2f}x", g_state.speedhack);
+                m_fields->m_hudLabel->setString(hud.c_str());
             }
         }
     }
@@ -708,23 +731,60 @@ class $modify(MiniBotPlayLayerHook, PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
         using namespace minibot;
         m_fields->m_collidedThisTick = true;
+        if (g_state.stopOnDeath && g_state.mode == BotMode::Record) {
+            g_state.mode = BotMode::Disabled;
+        }
         if (g_state.noclip) {
             return;
         }
         PlayLayer::destroyPlayer(player, obj);
+        if (g_state.instantRespawn) {
+            this->resetLevel();
+        }
+    }
+
+    void storeCheckpoint(CheckpointObject* cp) {
+        PlayLayer::storeCheckpoint(cp);
+        using namespace minibot;
+        g_state.checkpoints.push_back({g_state.currentTick, g_state.replay.actions.size()});
+    }
+
+    void removeCheckpoint(bool first) {
+        PlayLayer::removeCheckpoint(first);
+        using namespace minibot;
+        if (!g_state.checkpoints.empty()) {
+            g_state.checkpoints.pop_back();
+        }
     }
 
     void resetLevel() {
         PlayLayer::resetLevel();
         using namespace minibot;
-        g_state.currentTick = 0;
-        g_state.playbackCursor = 0;
         g_state.resetTelemetry();
+
+        if (g_state.practiceFix && m_isPracticeMode && !g_state.checkpoints.empty()) {
+            auto const& cp = g_state.checkpoints.back();
+            g_state.currentTick = cp.tick;
+            if (g_state.mode == BotMode::Record) {
+                if (g_state.replay.actions.size() > cp.actionCount) {
+                    g_state.replay.actions.resize(cp.actionCount);
+                }
+            } else if (g_state.mode == BotMode::Playback) {
+                g_state.playbackCursor = cp.actionCount;
+            }
+        } else {
+            g_state.currentTick = 0;
+            g_state.playbackCursor = 0;
+            g_state.checkpoints.clear();
+        }
     }
 
     void levelComplete() {
         using namespace minibot;
-        bool shouldProtect = g_state.safeMode || (g_state.autoSafeMode && (g_state.noclip || g_state.mode == BotMode::Playback || g_state.speedhack != 1.0f));
+        if (g_state.autoSaveOnWin && !g_state.replay.actions.empty()) {
+            (void)Gdr2Codec::saveToFile(getReplaysDirectory() / g_state.activeReplayFile, g_state.replay);
+        }
+        bool shouldProtect = g_state.safeMode || (g_state.autoSafeMode && (g_state.noclip || g_state.noSpikes || g_state.noSolids || g_state.jumpHack || g_state.mode == BotMode::Playback || g_state.speedhack != 1.0f));
         if (shouldProtect) {
             this->resetLevel();
             return;
@@ -733,16 +793,38 @@ class $modify(MiniBotPlayLayerHook, PlayLayer) {
     }
 };
 
-// GJBaseGameLayer hook to capture inputs for recording & live CPS tracking
+// GJBaseGameLayer hook for iPad Touch Recording, Freeze Player, Jump Hack & No Spikes/Solids
 class $modify(MiniBotInputHook, GJBaseGameLayer) {
-        void queueButton(int button, bool push, bool isPlayer2, double timestamp) {
-        GJBaseGameLayer::queueButton(button, push, isPlayer2, timestamp);
-
-
+    void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         using namespace minibot;
-        if (g_state.mode == BotMode::Playback) {
+        if (g_state.freezePlayer && m_player1) {
             return;
         }
+        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+        if (g_state.jumpHack && m_player1) {
+            m_player1->m_isOnGround = true;
+        }
+    }
+
+    void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objs, int count, float dt) {
+        using namespace minibot;
+        if (objs) {
+            for (int i = 0; i < count; ++i) {
+                auto obj = (*objs)[i];
+                if (!obj) continue;
+                if (g_state.noSpikes && obj->m_objectType == GameObjectType::Hazard) return;
+                if (g_state.noSolids && obj->m_objectType == GameObjectType::Solid) return;
+            }
+        }
+        GJBaseGameLayer::collisionCheckObjects(player, objs, count, dt);
+    }
+
+    void queueButton(int button, bool push, bool isPlayer2, double timestamp) {
+        using namespace minibot;
+        if (g_state.mode == BotMode::Playback && g_state.ignoreInputOnPlayback) {
+            return;
+        }
+        GJBaseGameLayer::queueButton(button, push, isPlayer2, timestamp);
 
         if (push) {
             using clock = std::chrono::steady_clock;
