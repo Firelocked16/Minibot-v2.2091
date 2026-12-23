@@ -1,915 +1,735 @@
-cpp
+// MiniBot Studio — Geode 6.1.0 / Geometry Dash 2.2091
+// Complete single-file source (src/main.cpp)
+
 #include <Geode/Geode.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/PlayerObject.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/CCScheduler.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/async.hpp>
-#include <Geode/modify/PlayLayer.hpp>
-#include <Geode/modify/GJBaseGameLayer.hpp>
-#include <Geode/modify/PauseLayer.hpp>
-#include <Geode/modify/MenuLayer.hpp>
-#include <Geode/modify/CCScheduler.hpp>
-#include <Geode/modify/CCKeyboardDispatcher.hpp>
-#include <Geode/modify/GameStatsManager.hpp>
-#include <vector>
+#include <Geode/loader/SettingV3.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <deque>
 #include <fstream>
-#include <cstdio>
-#include <cstdlib>
-#include <cmath>
-#include <algorithm>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 using namespace geode::prelude;
 
-struct MacroInput {
-    int frame;
-    int button;
-    bool push;
-    bool player1;
+namespace minibot {
+
+enum class BotMode : int {
+    Disabled = 0,
+    Record   = 1,
+    Playback = 2
 };
 
-struct CheckpointData {
-    int frame;
-    size_t macroSize;
+enum class StudioCategory : int {
+    General  = 0,
+    Macros   = 1,
+    Physics  = 2,
+    Assists  = 3,
+    Visuals  = 4,
+    Replays  = 5
 };
 
-enum class BotMode {
-    Disabled,
-    Record,
-    Playback
+struct MacroAction {
+    uint32_t tick = 0;
+    uint8_t button = 1; // 1 = Jump, 2 = Left, 3 = Right
+    bool down = false;
+    bool player2 = false;
+    float x = 0.f;
+    float y = 0.f;
+    double yVel = 0.0;
 };
 
-static BotMode g_mode = BotMode::Disabled;
-static int g_currentFrame = 0;
-static size_t g_playbackIndex = 0;
-static double g_speed = 1.0;
-static float g_gravityScale = 1.0f;
-static float g_waveTrailSize = 1.0f;
-static float g_hudScale = 0.62f;
-static int g_hudOpacity = 255;
+struct ReplayMetadata {
+    std::string levelName = "Unknown Level";
+    std::string author = "MiniBot Studio";
+    uint32_t levelId = 0;
+    float tps = 240.f;
+    uint32_t totalTicks = 0;
+    std::vector<MacroAction> actions;
+};
 
-static bool g_practiceFix = true;
-static bool g_ignoreInput = true;
-static bool g_autoSaveWin = false;
-static bool g_stopOnDeath = false;
-static bool g_releaseFix = true;
-static bool g_dualSync = false;
+struct StudioState {
+    BotMode mode = BotMode::Disabled;
+    StudioCategory activeCategory = StudioCategory::General;
 
-static bool g_noclip = false;
-static bool g_noSpikes = false;
-static bool g_noSolids = false;
-static bool g_jumpHack = false;
-static bool g_freezePlayer = false;
-static bool g_safeMode = false;
-static bool g_noDeathEffect = false;
-static bool g_instantRespawn = false;
-static bool g_autoPractice = false;
-static bool g_unlockIcons = false;
-static bool g_customGravity = false;
-static bool g_noMirror = false;
+    // Timing & Speedhack
+    float speedhack = 1.0f;
+    bool frameStepperEnabled = false;
+    bool stepPending = false;
+    uint32_t currentTick = 0;
+    size_t playbackCursor = 0;
 
-static bool g_layoutMode = false;
-static bool g_noPulse = false;
-static bool g_noGlow = false;
-static bool g_noWavePulse = false;
-static bool g_solidWaveTrail = false;
-static bool g_hideTrail = false;
-static bool g_hideAttempts = false;
+    // Assists
+    bool noclip = false;
+    bool safeMode = true;
+    bool autoSafeMode = true;
+    bool practiceFix = true;
+    bool showHitboxes = false;
+    bool trajectoryPreview = false;
 
-static bool g_showHud = true;
-static bool g_hudCps = true;
-static bool g_hudAcc = true;
-static bool g_hudTick = false;
-static bool g_hudSpeed = false;
+    // HUD Telemetry
+    bool showHud = true;
+    uint64_t totalFrameTicks = 0;
+    uint64_t collisionFrameTicks = 0;
+    std::deque<double> clickTimestamps;
 
-static bool g_frameStepActive = false;
-static bool g_frameStepPending = false;
-static bool g_lock240Hz = false;
+    // Active Replay
+    ReplayMetadata replay;
+    std::string activeReplayFile = "autosave.gdr2";
+    std::string statusBanner = "Ready (Geode 6.1.0 / GD 2.2091)";
 
-static int g_noclipTotalTicks = 0;
-static int g_noclipDeathTicks = 0;
-static std::deque<double> g_clickTimestamps;
-static double g_sessionClock = 0.0;
+    void resetTelemetry() {
+        totalFrameTicks = 0;
+        collisionFrameTicks = 0;
+        clickTimestamps.clear();
+    }
 
-static std::vector<MacroInput> g_macro;
-static std::vector<CheckpointData> g_checkpoints;
-static std::optional<asp::fs::Path> g_selectedReplayPath = std::nullopt;
-static std::string g_activeReplayName = "macro.gdr2";
+    float noclipAccuracy() const {
+        if (totalFrameTicks == 0) return 100.0f;
+        double clean = static_cast<double>(totalFrameTicks - collisionFrameTicks);
+        return static_cast<float>(std::clamp((clean / static_cast<double>(totalFrameTicks)) * 100.0, 0.0, 100.0));
+    }
 
-class MiniBotStudioPopup;
-static MiniBotStudioPopup* g_activePopup = nullptr;
+    float liveCps(double nowSec) {
+        while (!clickTimestamps.empty() && (nowSec - clickTimestamps.front()) > 1.0) {
+            clickTimestamps.pop_front();
+        }
+        return static_cast<float>(clickTimestamps.size());
+    }
+};
 
-static std::string pathFilenameString(const asp::fs::Path& p) {
-    auto fn = p.filename();
-    return fn.has_value() ? asp::fs::Path(fn.value()).string() : std::string("macro.gdr2");
+static StudioState g_state;
+
+// Safe helper unwrapping std::optional<asp::fs::PathView> cleanly for Geode 6.1.0
+inline std::string pathFilenameString(asp::fs::Path const& path) {
+    std::optional<asp::fs::PathView> nameOpt = path.filename();
+    if (!nameOpt.has_value()) {
+        return std::string{};
+    }
+    return std::string(nameOpt->native());
 }
 
-static asp::fs::Path getEclipseReplaysDir() {
-    auto configDir = Mod::get()->getConfigDir();
-    auto parentOpt = configDir.parent();
-    asp::fs::Path baseDir = parentOpt.has_value() ? asp::fs::Path(parentOpt.value()) : configDir;
-    auto dir = baseDir / "eclipse.eclipse-menu" / "replays";
+inline asp::fs::Path getReplaysDirectory() {
+    asp::fs::Path dir = Mod::get()->getSaveDir() / "replays";
     (void)geode::utils::file::createDirectoryAll(dir);
     return dir;
 }
 
-static asp::fs::Path getCurrentReplayFullPath() {
-    if (g_selectedReplayPath.has_value()) {
-        return g_selectedReplayPath.value();
-    }
-    return getEclipseReplaysDir() / g_activeReplayName;
-}
+// Eclipse .gdr2 binary serialization & deserialization
+class Gdr2Codec {
+public:
+    static constexpr char kMagic[4] = {'G', 'D', 'R', '2'};
+    static constexpr uint16_t kFormatVersion = 2;
 
-static void saveReplayFile(const asp::fs::Path& path) {
-    if (auto parentOpt = path.parent(); parentOpt.has_value()) {
-        (void)geode::utils::file::createDirectoryAll(asp::fs::Path(parentOpt.value()));
-    }
-    std::ofstream out(path.string(), std::ios::binary);
-    if (!out.is_open()) return;
+    static bool saveToFile(asp::fs::Path const& targetPath, ReplayMetadata const& meta) {
+        (void)geode::utils::file::createDirectoryAll(targetPath.parent());
+        std::ofstream out(targetPath.native(), std::ios::binary | std::ios::trunc);
+        if (!out.is_open()) return false;
 
-    const char magic[4] = {'G', 'D', 'R', '2'};
-    out.write(magic, 4);
-    uint32_t version = 2;
-    uint32_t count = static_cast<uint32_t>(g_macro.size());
-    out.write(reinterpret_cast<const char*>(&version), sizeof(version));
-    out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+        out.write(kMagic, 4);
+        writeU16(out, kFormatVersion);
+        writeString(out, meta.levelName);
+        writeString(out, meta.author);
+        writeU32(out, meta.levelId);
+        writeF32(out, meta.tps);
+        writeU32(out, meta.totalTicks);
 
-    for (const auto& m : g_macro) {
-        int32_t f = m.frame;
-        uint8_t btn = static_cast<uint8_t>(m.button);
-        uint8_t flags = (m.push ? 1 : 0) | (m.player1 ? 2 : 0);
-        out.write(reinterpret_cast<const char*>(&f), sizeof(f));
-        out.write(reinterpret_cast<const char*>(&btn), sizeof(btn));
-        out.write(reinterpret_cast<const char*>(&flags), sizeof(flags));
-    }
-}
-
-static bool loadReplayFile(const asp::fs::Path& path) {
-    std::ifstream in(path.string(), std::ios::binary);
-    if (!in.is_open()) return false;
-
-    char magic[4] = {0};
-    in.read(magic, 4);
-    if (magic[0] == 'G' && magic[1] == 'D' && magic[2] == 'R' && magic[3] == '2') {
-        uint32_t version = 0;
-        uint32_t count = 0;
-        in.read(reinterpret_cast<char*>(&version), sizeof(version));
-        in.read(reinterpret_cast<char*>(&count), sizeof(count));
-        if (!in.good() || count > 5000000) return false;
-
-        g_macro.clear();
-        g_macro.reserve(count);
-        for (uint32_t i = 0; i < count; i++) {
-            int32_t f = 0;
-            uint8_t btn = 1;
-            uint8_t flags = 0;
-            in.read(reinterpret_cast<char*>(&f), sizeof(f));
-            in.read(reinterpret_cast<char*>(&btn), sizeof(btn));
-            in.read(reinterpret_cast<char*>(&flags), sizeof(flags));
-            if (!in.good()) break;
-            g_macro.push_back({f, static_cast<int>(btn), (flags & 1) != 0, (flags & 2) != 0});
+        uint32_t count = static_cast<uint32_t>(meta.actions.size());
+        writeU32(out, count);
+        for (auto const& act : meta.actions) {
+            writeU32(out, act.tick);
+            out.put(static_cast<char>(act.button));
+            out.put(act.down ? 1 : 0);
+            out.put(act.player2 ? 1 : 0);
+            writeF32(out, act.x);
+            writeF32(out, act.y);
+            writeF64(out, act.yVel);
         }
-        return true;
+        return out.good();
     }
 
-    in.clear();
-    in.seekg(0);
-    size_t n = 0;
-    if (!(in >> n) || n > 5000000) return false;
-    g_macro.clear();
-    g_macro.reserve(n);
-    for (size_t i = 0; i < n; i++) {
-        int f, b, p, p1;
-        if (in >> f >> b >> p >> p1) {
-            g_macro.push_back({f, b, p != 0, p1 != 0});
+    static std::optional<ReplayMetadata> loadFromFile(asp::fs::Path const& sourcePath) {
+        std::ifstream in(sourcePath.native(), std::ios::binary);
+        if (!in.is_open()) return std::nullopt;
+
+        char magic[4] = {0};
+        in.read(magic, 4);
+        if (std::memcmp(magic, kMagic, 4) != 0) return std::nullopt;
+
+        uint16_t version = readU16(in);
+        if (version == 0 || version > kFormatVersion) return std::nullopt;
+
+        ReplayMetadata meta;
+        meta.levelName = readString(in);
+        meta.author = readString(in);
+        meta.levelId = readU32(in);
+        meta.tps = readF32(in);
+        meta.totalTicks = readU32(in);
+
+        uint32_t count = readU32(in);
+        if (count > 2000000) return std::nullopt;
+        meta.actions.reserve(count);
+
+        for (uint32_t i = 0; i < count; ++i) {
+            MacroAction act;
+            act.tick = readU32(in);
+            act.button = static_cast<uint8_t>(in.get());
+            act.down = (in.get() != 0);
+            act.player2 = (in.get() != 0);
+            act.x = readF32(in);
+            act.y = readF32(in);
+            act.yVel = readF64(in);
+            if (!in.good()) return std::nullopt;
+            meta.actions.push_back(act);
         }
-    }
-    return true;
-}
-
-static double getNoclipAccuracy() {
-    if (g_noclipTotalTicks <= 0) return 100.0;
-    int alive = std::max(0, g_noclipTotalTicks - g_noclipDeathTicks);
-    return (static_cast<double>(alive) / static_cast<double>(g_noclipTotalTicks)) * 100.0;
-}
-
-static int getCurrentCPS() {
-    while (!g_clickTimestamps.empty() && (g_sessionClock - g_clickTimestamps.front()) > 1.0) {
-        g_clickTimestamps.pop_front();
-    }
-    return static_cast<int>(g_clickTimestamps.size());
-}
-
-static CCNode* createWhiteCircleBlackSquareTrigger() {
-    auto root = CCNode::create();
-    root->setContentSize({38.f, 38.f});
-    root->ignoreAnchorPointForPosition(false);
-    root->setAnchorPoint({0.5f, 0.5f});
-
-    auto draw = CCDrawNode::create();
-    draw->setPosition({19.f, 19.f});
-    const int segs = 48;
-    const float radius = 17.5f;
-    CCPoint pts[segs];
-    for (int i = 0; i < segs; i++) {
-        float a = (2.f * 3.14159265f * i) / segs;
-        pts[i] = CCPoint{std::cos(a) * radius, std::sin(a) * radius};
-    }
-    draw->drawPolygon(pts, segs, ccc4f(1.f, 1.f, 1.f, 1.f), 1.5f, ccc4f(0.08f, 0.08f, 0.08f, 1.f));
-    root->addChild(draw);
-
-    auto innerSq = CCScale9Sprite::create("square02_small.png");
-    if (innerSq) {
-        innerSq->setColor(ccc3(10, 10, 10));
-        innerSq->setContentSize({13.f, 13.f});
-        innerSq->setPosition({19.f, 19.f});
-        root->addChild(innerSq);
+        return meta;
     }
 
-    return root;
-}
+private:
+    static void writeU16(std::ofstream& s, uint16_t v) { s.write(reinterpret_cast<char const*>(&v), sizeof(v)); }
+    static void writeU32(std::ofstream& s, uint32_t v) { s.write(reinterpret_cast<char const*>(&v), sizeof(v)); }
+    static void writeF32(std::ofstream& s, float v)    { s.write(reinterpret_cast<char const*>(&v), sizeof(v)); }
+    static void writeF64(std::ofstream& s, double v)   { s.write(reinterpret_cast<char const*>(&v), sizeof(v)); }
 
+    static uint16_t readU16(std::ifstream& s) { uint16_t v = 0; s.read(reinterpret_cast<char*>(&v), sizeof(v)); return v; }
+    static uint32_t readU32(std::ifstream& s) { uint32_t v = 0; s.read(reinterpret_cast<char*>(&v), sizeof(v)); return v; }
+    static float readF32(std::ifstream& s)    { float v = 0.f;  s.read(reinterpret_cast<char*>(&v), sizeof(v)); return v; }
+    static double readF64(std::ifstream& s)   { double v = 0.0; s.read(reinterpret_cast<char*>(&v), sizeof(v)); return v; }
+
+    static void writeString(std::ofstream& s, std::string_view sv) {
+        uint32_t len = static_cast<uint32_t>(sv.size());
+        writeU32(s, len);
+        if (len > 0) s.write(sv.data(), len);
+    }
+
+    static std::string readString(std::ifstream& s) {
+        uint32_t len = readU32(s);
+        if (len > 65536) return {};
+        std::string out(len, '\0');
+        if (len > 0) s.read(out.data(), len);
+        return out;
+    }
+};
+
+// 6-Category MiniBot Studio Modal (Geode 6.1.0 Popup::init)
 class MiniBotStudioPopup : public geode::Popup {
 protected:
-    CCLayer* m_contentLayer = nullptr;
-    CCLabelBMFont* m_footerLabel = nullptr;
-    int m_tab = 0;
+    CCNode* m_contentLayer = nullptr;
+    CCLabelBMFont* m_statusLabel = nullptr;
+    TextInput* m_speedInput = nullptr;
+    std::vector<CCMenuItemSpriteExtra*> m_tabButtons;
 
     bool init() override {
-        if (!Popup::init(456.f, 278.f, "GJ_square01.png")) return false;
-        this->setTitle("MINIBOT STUDIO");
+        if (!Popup::init(440.f, 286.f)) return false;
 
-        if (m_bgSprite) {
-            m_bgSprite->setColor(ccc3(244, 244, 244));
-        }
+        this->setTitle("MiniBot Studio");
+        auto winSize = m_mainLayer->getContentSize();
 
-        auto sz = m_mainLayer->getContentSize();
-
-        auto sidebarBg = CCScale9Sprite::create("square02_small.png");
-        sidebarBg->setColor(ccc3(222, 222, 222));
-        sidebarBg->setContentSize({104.f, sz.height - 58.f});
-        sidebarBg->setPosition({62.f, sz.height / 2.f - 4.f});
+        // Category sidebar backdrop
+        auto sidebarBg = CCLayerColor::create({18, 20, 26, 220}, 112.f, 210.f);
+        sidebarBg->setPosition({14.f, 34.f});
         m_mainLayer->addChild(sidebarBg);
 
-        auto cardAreaBg = CCScale9Sprite::create("square02_small.png");
-        cardAreaBg->setColor(ccc3(234, 234, 234));
-        cardAreaBg->setContentSize({sz.width - 130.f, sz.height - 58.f});
-        cardAreaBg->setPosition({118.f + (sz.width - 130.f) / 2.f, sz.height / 2.f - 4.f});
-        m_mainLayer->addChild(cardAreaBg);
+        // Main page panel backdrop
+        auto pageBg = CCLayerColor::create({24, 27, 34, 210}, 292.f, 210.f);
+        pageBg->setPosition({134.f, 34.f});
+        m_mainLayer->addChild(pageBg);
 
-        m_contentLayer = CCLayer::create();
+        auto tabMenu = CCMenu::create();
+        tabMenu->setPosition({70.f, 224.f});
+        m_mainLayer->addChild(tabMenu);
+
+        static constexpr const char* kCategories[6] = {
+            "General", "Macros", "Physics", "Assists", "Visuals", "Replays"
+        };
+
+        for (int i = 0; i < 6; ++i) {
+            auto lbl = CCLabelBMFont::create(kCategories[i], "bigFont.fnt");
+            lbl->setScale(0.42f);
+            auto btn = CCMenuItemSpriteExtra::create(
+                lbl, this, menu_selector(MiniBotStudioPopup::onSelectCategory)
+            );
+            btn->setTag(i);
+            btn->setPosition({0.f, -i * 32.f});
+            tabMenu->addChild(btn);
+            m_tabButtons.push_back(btn);
+        }
+
+        m_contentLayer = CCNode::create();
+        m_contentLayer->setPosition({134.f, 34.f});
         m_mainLayer->addChild(m_contentLayer);
 
-        m_footerLabel = CCLabelBMFont::create("", "chatFont.fnt");
-        m_footerLabel->setColor(ccc3(25, 25, 25));
-        m_footerLabel->setScale(0.58f);
-        m_footerLabel->setPosition({sz.width / 2.f, 14.f});
-        m_mainLayer->addChild(m_footerLabel);
+        m_statusLabel = CCLabelBMFont::create(g_state.statusBanner.c_str(), "chatFont.fnt");
+        m_statusLabel->setScale(0.62f);
+        m_statusLabel->setAnchorPoint({0.f, 0.5f});
+        m_statusLabel->setPosition({16.f, 18.f});
+        m_mainLayer->addChild(m_statusLabel);
 
-        rebuildUI();
-        this->scheduleUpdate();
+        rebuildCategoryView();
         return true;
     }
 
-    void onClose(CCObject* sender) override {
-        g_activePopup = nullptr;
-        Popup::onClose(sender);
+    void onSelectCategory(CCObject* sender) {
+        g_state.activeCategory = static_cast<StudioCategory>(sender->getTag());
+        rebuildCategoryView();
     }
 
-    void addToggleCard(CCMenu* menu, const char* label, bool on, CCPoint pos, SEL_MenuHandler cb, float w = 152.f) {
-        auto card = CCScale9Sprite::create("square02_small.png");
-        card->setColor(on ? ccc3(22, 22, 22) : ccc3(250, 250, 250));
-        card->setContentSize({w, 24.f});
-
-        auto title = CCLabelBMFont::create(label, "bigFont.fnt");
-        title->setColor(on ? ccc3(255, 255, 255) : ccc3(22, 22, 22));
-        title->setScale(0.28f);
-        title->setAnchorPoint({0.f, 0.5f});
-        title->setPosition({7.f, 12.f});
-        card->addChild(title);
-
-        auto pill = CCLabelBMFont::create(on ? "ON" : "OFF", "bigFont.fnt");
-        pill->setColor(on ? ccc3(120, 255, 150) : ccc3(135, 135, 135));
-        pill->setScale(0.27f);
-        pill->setAnchorPoint({1.f, 0.5f});
-        pill->setPosition({w - 7.f, 12.f});
-        card->addChild(pill);
-
-        auto item = CCMenuItemSpriteExtra::create(card, this, cb);
-        item->setPosition(pos);
-        menu->addChild(item);
+    void refreshStatus(std::string const& msg) {
+        g_state.statusBanner = msg;
+        if (m_statusLabel) {
+            m_statusLabel->setString(msg.c_str());
+        }
     }
 
-Use code with caution.
-void addActionButton(CCMenu* menu, const char* label, CCPoint pos, SEL_MenuHandler cb, float w = 152.f, ccColor3B bg = ccc3(28, 28, 28)) {
-auto card = CCScale9Sprite::create("square02_small.png");
-card->setColor(bg);
-card->setContentSize({w, 24.f});
-auto title = CCLabelBMFont::create(label, "bigFont.fnt");
-title->setColor(ccc3(255, 255, 255));
-title->setScale(0.29f);
-title->setPosition({w / 2.f, 12.f});
-card->addChild(title);
-auto item = CCMenuItemSpriteExtra::create(card, this, cb);
-item->setPosition(pos);
-menu->addChild(item);
-}
-void rebuildUI() {
-auto sz = m_mainLayer->getContentSize();
-m_contentLayer->removeAllChildren();
-auto menu = CCMenu::create();
-menu->setPosition({0.f, 0.f});
-m_contentLayer->addChild(menu);
-const char* tabs[6] = {
-"Bot & Replay",
-"GDR2 Picker",
-"Speed & Step",
-"Player Hacks",
-"Visual & Trail",
-"HUD & System"
-};
-for (int i = 0; i < 6; i++) {
-bool active = (m_tab == i);
-auto tabCard = CCScale9Sprite::create("square02_small.png");
-tabCard->setColor(active ? ccc3(18, 18, 18) : ccc3(242, 242, 242));
-tabCard->setContentSize({94.f, 26.f});
-auto lbl = CCLabelBMFont::create(tabs[i], "bigFont.fnt");
-lbl->setColor(active ? ccc3(255, 255, 255) : ccc3(25, 25, 25));
-lbl->setScale(0.27f);
-lbl->setPosition({47.f, 13.f});
-tabCard->addChild(lbl);
-auto btn = CCMenuItemSpriteExtra::create(tabCard, this, menu_selector(MiniBotStudioPopup::onTab));
-btn->setTag(i);
-btn->setPosition({62.f, sz.height - 54.f - i * 31.f});
-menu->addChild(btn);
-}
-float col1 = 200.f;
-float col2 = 362.f;
-float r1 = sz.height - 52.f;
-float r2 = sz.height - 82.f;
-float r3 = sz.height - 112.f;
-float r4 = sz.height - 142.f;
-float r5 = sz.height - 172.f;
-float r6 = sz.height - 202.f;
-if (m_tab == 0) {
-const char* modeStr = (g_mode == BotMode::Record) ? "Bot: RECORDING" :
-(g_mode == BotMode::Playback) ? "Bot: PLAYBACK" : "Bot: DISABLED";
-ccColor3B modeCol = (g_mode == BotMode::Record) ? ccc3(185, 35, 35) :
-(g_mode == BotMode::Playback) ? ccc3(30, 130, 65) : ccc3(35, 35, 35);
-addActionButton(menu, modeStr, {col1, r1}, menu_selector(MiniBotStudioPopup::onCycleMode), 152.f, modeCol);
-addActionButton(menu, "Clear Bot Buffer", {col2, r1}, menu_selector(MiniBotStudioPopup::onClearBot));
-addToggleCard(menu, "Practice Fix", g_practiceFix, {col1, r2}, menu_selector(MiniBotStudioPopup::onPracticeFix));
-addToggleCard(menu, "Ignore Input", g_ignoreInput, {col2, r2}, menu_selector(MiniBotStudioPopup::onIgnoreInput));
-addToggleCard(menu, "Auto-Save Win", g_autoSaveWin, {col1, r3}, menu_selector(MiniBotStudioPopup::onAutoSaveWin));
-addToggleCard(menu, "Stop On Death", g_stopOnDeath, {col2, r3}, menu_selector(MiniBotStudioPopup::onStopOnDeath));
-addToggleCard(menu, "Dual Click Sync", g_dualSync, {col1, r4}, menu_selector(MiniBotStudioPopup::onDualSync));
-addToggleCard(menu, "Release Fix", g_releaseFix, {col2, r4}, menu_selector(MiniBotStudioPopup::onReleaseFix));
-addActionButton(menu, "Quick Save .gdr2", {col1, r5}, menu_selector(MiniBotStudioPopup::onQuickSave));
-addActionButton(menu, "Quick Load .gdr2", {col2, r5}, menu_selector(MiniBotStudioPopup::onQuickLoad));
-addActionButton(menu, "Trim Last 10 Ticks", {col1, r6}, menu_selector(MiniBotStudioPopup::onTrimTail));
-addActionButton(menu, "Reset Frame to 0", {col2, r6}, menu_selector(MiniBotStudioPopup::onResetFrame));
-}
-else if (m_tab == 1) {
-std::string displayPath = g_selectedReplayPath.has_value()
-? pathFilenameString(g_selectedReplayPath.value())
-: g_activeReplayName;
-auto fileHeader = CCLabelBMFont::create(("Active Replay: " + displayPath).c_str(), "bigFont.fnt");
-fileHeader->setColor(ccc3(20, 20, 20));
-fileHeader->setScale(0.30f);
-fileHeader->setPosition({281.f, r1});
-m_contentLayer->addChild(fileHeader);
-addActionButton(menu, "Pick .gdr2 File (iOS)", {col1, r2}, menu_selector(MiniBotStudioPopup::onPickGdr2File), 152.f, ccc3(25, 95, 175));
-addActionButton(menu, "Reload Selected", {col2, r2}, menu_selector(MiniBotStudioPopup::onQuickLoad));
-auto nameInput = TextInput::create(190.f, "Replay filename...", "chatFont.fnt");
-nameInput->setString(g_activeReplayName);
-nameInput->setPosition({218.f, r3});
-nameInput->setCallback([](const std::string& str) {
-if (!str.empty()) {
-g_activeReplayName = str;
-if (g_activeReplayName.find('.') == std::string::npos) {
-g_activeReplayName += ".gdr2";
-}
-g_selectedReplayPath = std::nullopt;
-}
-});
-m_contentLayer->addChild(nameInput);
-addActionButton(menu, "Save As .gdr2", {376.f, r3}, menu_selector(MiniBotStudioPopup::onQuickSave), 115.f);
-addActionButton(menu, "Reset to Eclipse Dir", {col1, r4}, menu_selector(MiniBotStudioPopup::onResetEclipseDir));
-addActionButton(menu, "Delete Replay File", {col2, r4}, menu_selector(MiniBotStudioPopup::onDeleteSelected), 152.f, ccc3(155, 35, 35));
-}
-else if (m_tab == 2) {
-auto spTitle = CCLabelBMFont::create("Custom Speedhack Multiplier", "bigFont.fnt");
-spTitle->setColor(ccc3(20, 20, 20));
-spTitle->setScale(0.32f);
-spTitle->setPosition({281.f, r1 + 4.f});
-m_contentLayer->addChild(spTitle);
-char buf[64];
-std::snprintf(buf, sizeof(buf), "%.12g", g_speed);
-auto input = TextInput::create(205.f, "Speed...", "chatFont.fnt");
-input->setString(buf);
-input->setCommonFilter(CommonFilter::Float);
-input->setPosition({226.f, r2});
-input->setCallback([](const std::string& str) {
-if (str.empty()) return;
-char* end = nullptr;
-double val = std::strtod(str.c_str(), &end);
-if (end != str.c_str() && std::isfinite(val)) {
-g_speed = std::clamp(val, 0.0000000000000000001, 700000000.0);
-}
-});
-m_contentLayer->addChild(input);
-addActionButton(menu, "Reset 1.0x", {385.f, r2}, menu_selector(MiniBotStudioPopup::onResetSpeed), 102.f);
-addToggleCard(menu, "Frame Stepper", g_frameStepActive, {col1, r3}, menu_selector(MiniBotStudioPopup::onFrameStepToggle));
-addActionButton(menu, "Step +1 Physics Tick", {col2, r3}, menu_selector(MiniBotStudioPopup::onStepTick));
-addToggleCard(menu, "Lock 240Hz Step", g_lock240Hz, {col1, r4}, menu_selector(MiniBotStudioPopup::onLock240));
-addToggleCard(menu, "Custom Gravity", g_customGravity, {col2, r4}, menu_selector(MiniBotStudioPopup::onCustomGravity));
-auto gravLbl = CCLabelBMFont::create("Gravity Scale:", "bigFont.fnt");
-gravLbl->setColor(ccc3(20, 20, 20));
-gravLbl->setScale(0.28f);
-gravLbl->setPosition({175.f, r5});
-m_contentLayer->addChild(gravLbl);
-auto gravSlider = Slider::create(this, menu_selector(MiniBotStudioPopup::onGravitySlider), 0.65f);
-gravSlider->setValue(std::clamp((g_gravityScale - 0.2f) / 2.8f, 0.f, 1.f));
-gravSlider->setPosition({315.f, r5});
-m_contentLayer->addChild(gravSlider);
-addToggleCard(menu, "No Mirror Portal", g_noMirror, {col1, r6}, menu_selector(MiniBotStudioPopup::onNoMirror));
-addActionButton(menu, "Reset Physics", {col2, r6}, menu_selector(MiniBotStudioPopup::onResetPhysics));
-}
-else if (m_tab == 3) {
-addToggleCard(menu, "Noclip", g_noclip, {col1, r1}, menu_selector(MiniBotStudioPopup::onNoclip));
-addToggleCard(menu, "No Spikes", g_noSpikes, {col2, r1}, menu_selector(MiniBotStudioPopup::onNoSpikes));
-addToggleCard(menu, "No Solids", g_noSolids, {col1, r2}, menu_selector(MiniBotStudioPopup::onNoSolids));
-addToggleCard(menu, "Jump Hack", g_jumpHack, {col2, r2}, menu_selector(MiniBotStudioPopup::onJumpHack));
-addToggleCard(menu, "Freeze Player", g_freezePlayer, {col1, r3}, menu_selector(MiniBotStudioPopup::onFreeze));
-addToggleCard(menu, "Safe Mode", g_safeMode, {col2, r3}, menu_selector(MiniBotStudioPopup::onSafeMode));
-addToggleCard(menu, "No Death Effect", g_noDeathEffect, {col1, r4}, menu_selector(MiniBotStudioPopup::onNoDeathEffect));
-addToggleCard(menu, "Instant Respawn", g_instantRespawn, {col2, r4}, menu_selector(MiniBotStudioPopup::onInstantRespawn));
-addToggleCard(menu, "Auto Practice", g_autoPractice, {col1, r5}, menu_selector(MiniBotStudioPopup::onAutoPractice));
-addToggleCard(menu, "Unlock All Icons", g_unlockIcons, {col2, r5}, menu_selector(MiniBotStudioPopup::onUnlockIcons));
-addActionButton(menu, "Instant Complete", {col1, r6}, menu_selector(MiniBotStudioPopup::onInstantComplete), 152.f, ccc3(30, 125, 65));
-addActionButton(menu, "Reset Noclip Acc", {col2, r6}, menu_selector(MiniBotStudioPopup::onResetAcc));
-}
-else if (m_tab == 4) {
-addToggleCard(menu, "Layout Mode", g_layoutMode, {col1, r1}, menu_selector(MiniBotStudioPopup::onLayoutMode));
-addToggleCard(menu, "No Pulse", g_noPulse, {col2, r1}, menu_selector(MiniBotStudioPopup::onNoPulse));
-addToggleCard(menu, "No Glow", g_noGlow, {col1, r2}, menu_selector(MiniBotStudioPopup::onNoGlow));
-addToggleCard(menu, "No Wave Pulse", g_noWavePulse, {col2, r2}, menu_selector(MiniBotStudioPopup::onNoWavePulse));
-addToggleCard(menu, "Solid Wave Trail", g_solidWaveTrail, {col1, r3}, menu_selector(MiniBotStudioPopup::onSolidWave));
-addToggleCard(menu, "Hide Player Trail", g_hideTrail, {col2, r3}, menu_selector(MiniBotStudioPopup::onHideTrail));
-addToggleCard(menu, "Hide Attempts", g_hideAttempts, {col1, r4}, menu_selector(MiniBotStudioPopup::onHideAttempts));
-addActionButton(menu, "Reset Visuals", {col2, r4}, menu_selector(MiniBotStudioPopup::onResetVisuals));
-auto waveLbl = CCLabelBMFont::create("Wave Trail Size:", "bigFont.fnt");
-waveLbl->setColor(ccc3(20, 20, 20));
-waveLbl->setScale(0.28f);
-waveLbl->setPosition({175.f, r5});
-m_contentLayer->addChild(waveLbl);
-auto waveSlider = Slider::create(this, menu_selector(MiniBotStudioPopup::onWaveSlider), 0.65f);
-waveSlider->setValue(std::clamp(g_waveTrailSize / 3.0f, 0.f, 1.f));
-waveSlider->setPosition({315.f, r5});
-m_contentLayer->addChild(waveSlider);
-}
-else if (m_tab == 5) {
-addToggleCard(menu, "Enable Top HUD", g_showHud, {col1, r1}, menu_selector(MiniBotStudioPopup::onShowHud));
-addToggleCard(menu, "Show CPS", g_hudCps, {col2, r1}, menu_selector(MiniBotStudioPopup::onHudCps));
-addToggleCard(menu, "Show Noclip Acc", g_hudAcc, {col1, r2}, menu_selector(MiniBotStudioPopup::onHudAcc));
-addToggleCard(menu, "Show Tick/Frame", g_hudTick, {col2, r2}, menu_selector(MiniBotStudioPopup::onHudTick));
-addToggleCard(menu, "Show Speed", g_hudSpeed, {col1, r3}, menu_selector(MiniBotStudioPopup::onHudSpeed));
-addActionButton(menu, "Reset HUD Defaults", {col2, r3}, menu_selector(MiniBotStudioPopup::onResetHud));
-auto scaleLbl = CCLabelBMFont::create("HUD Scale:", "bigFont.fnt");
-scaleLbl->setColor(ccc3(20, 20, 20));
-scaleLbl->setScale(0.28f);
-scaleLbl->setPosition({175.f, r4});
-m_contentLayer->addChild(scaleLbl);
-auto scaleSlider = Slider::create(this, menu_selector(MiniBotStudioPopup::onHudScaleSlider), 0.65f);
-scaleSlider->setValue(std::clamp((g_hudScale - 0.3f) / 0.9f, 0.f, 1.f));
-scaleSlider->setPosition({315.f, r4});
-m_contentLayer->addChild(scaleSlider);
-auto opLbl = CCLabelBMFont::create("HUD Opacity:", "bigFont.fnt");
-opLbl->setColor(ccc3(20, 20, 20));
-opLbl->setScale(0.28f);
-opLbl->setPosition({175.f, r5});
-m_contentLayer->addChild(opLbl);
-auto opSlider = Slider::create(this, menu_selector(MiniBotStudioPopup::onHudOpacitySlider), 0.65f);
-opSlider->setValue(static_cast(g_hudOpacity) / 255.0f);
-opSlider->setPosition({315.f, r5});
-m_contentLayer->addChild(opSlider);
-}
-}
-void update(float) override {
-if (!m_footerLabel) return;
-char buf[160];
-std::snprintf(
-buf, sizeof(buf),
-"Tick: %d | Inputs: %zu | CPS: %d | Acc: %.2f%% | Speed: %.6gx",
-g_currentFrame, g_macro.size(), getCurrentCPS(), getNoclipAccuracy(), g_speed
-);
-m_footerLabel->setString(buf);
-}
-void onTab(CCObject* s) { m_tab = s->getTag(); rebuildUI(); }
-void onCycleMode(CCObject*) {
-if (g_mode == BotMode::Disabled) g_mode = BotMode::Record;
-else if (g_mode == BotMode::Record) g_mode = BotMode::Playback;
-else g_mode = BotMode::Disabled;
-rebuildUI();
-}
-void onClearBot(CCObject*) {
-g_macro.clear();
-g_checkpoints.clear();
-g_currentFrame = 0;
-g_playbackIndex = 0;
-rebuildUI();
-}
-void onPracticeFix(CCObject*) { g_practiceFix = !g_practiceFix; rebuildUI(); }
-void onIgnoreInput(CCObject*) { g_ignoreInput = !g_ignoreInput; rebuildUI(); }
-void onAutoSaveWin(CCObject*) { g_autoSaveWin = !g_autoSaveWin; rebuildUI(); }
-void onStopOnDeath(CCObject*) { g_stopOnDeath = !g_stopOnDeath; rebuildUI(); }
-void onDualSync(CCObject*) { g_dualSync = !g_dualSync; rebuildUI(); }
-void onReleaseFix(CCObject*) { g_releaseFix = !g_releaseFix; rebuildUI(); }
-void onQuickSave(CCObject*) {
-auto path = getCurrentReplayFullPath();
-saveReplayFile(path);
-FLAlertLayer::create("MiniBot", "Saved .gdr2 replay!", "OK")->show();
-}
-void onQuickLoad(CCObject*) {
-auto path = getCurrentReplayFullPath();
-if (loadReplayFile(path)) {
-rebuildUI();
-FLAlertLayer::create("MiniBot", "Loaded .gdr2 replay!", "OK")->show();
-} else {
-FLAlertLayer::create("MiniBot", "Failed to open .gdr2 file.", "OK")->show();
-}
-}
-void onTrimTail(CCObject*) {
-if (g_macro.size() > 10) g_macro.resize(g_macro.size() - 10);
-else g_macro.clear();
-rebuildUI();
-}
-void onResetFrame(CCObject*) { g_currentFrame = 0; g_playbackIndex = 0; rebuildUI(); }
-void onPickGdr2File(CCObject*) {
-geode::utils::file::FilePickOptions opts;
-opts.defaultPath = getEclipseReplaysDir();
-opts.filters = {{"GD Replay (.gdr2)", {".gdr2", ".gdr", "*.mbot"}}};
-geode::async::spawn(
-geode::utils::file::pick(geode::utils::file::PickMode::OpenFile, opts),
-[](geode::Result<std::optionalasp::fs::Path> res) {
-if (res.isOk() && res.unwrap().has_value()) {
-auto picked = res.unwrap().value();
-g_selectedReplayPath = picked;
-g_activeReplayName = pathFilenameString(picked);
-if (loadReplayFile(picked)) {
-if (g_activePopup) g_activePopup->rebuildUI();
-FLAlertLayer::create("MiniBot", ("Loaded: " + g_activeReplayName).c_str(), "OK")->show();
-}
-}
-}
-);
-}
-void onResetEclipseDir(CCObject*) {
-g_selectedReplayPath = std::nullopt;
-g_activeReplayName = "macro.gdr2";
-rebuildUI();
-}
-void onDeleteSelected(CCObject*) {
-auto path = getCurrentReplayFullPath();
-if (std::remove(path.string().c_str()) == 0) {
-g_selectedReplayPath = std::nullopt;
-rebuildUI();
-FLAlertLayer::create("MiniBot", "Deleted replay file.", "OK")->show();
-}
-}
-void onResetSpeed(CCObject*) { g_speed = 1.0; rebuildUI(); }
-void onFrameStepToggle(CCObject*) { g_frameStepActive = !g_frameStepActive; rebuildUI(); }
-void onStepTick(CCObject*) {
-g_frameStepActive = true;
-g_frameStepPending = true;
-if (auto pl = PlayLayer::get()) pl->resume();
-this->onClose(nullptr);
-}
-void onLock240(CCObject*) { g_lock240Hz = !g_lock240Hz; rebuildUI(); }
-void onCustomGravity(CCObject*) { g_customGravity = !g_customGravity; rebuildUI(); }
-void onGravitySlider(CCObject* s) {
-auto slider = static_cast<SliderThumb*>(s);
-g_gravityScale = 0.2f + slider->getValue() * 2.8f;
-}
-void onNoMirror(CCObject*) { g_noMirror = !g_noMirror; rebuildUI(); }
-void onResetPhysics(CCObject*) {
-g_speed = 1.0;
-g_gravityScale = 1.0f;
-g_customGravity = false;
-g_lock240Hz = false;
-g_frameStepActive = false;
-rebuildUI();
-}
-void onNoclip(CCObject*) { g_noclip = !g_noclip; rebuildUI(); }
-void onNoSpikes(CCObject*) { g_noSpikes = !g_noSpikes; rebuildUI(); }
-void onNoSolids(CCObject*) { g_noSolids = !g_noSolids; rebuildUI(); }
-void onJumpHack(CCObject*) { g_jumpHack = !g_jumpHack; rebuildUI(); }
-void onFreeze(CCObject*) { g_freezePlayer = !g_freezePlayer; rebuildUI(); }
-void onSafeMode(CCObject*) { g_safeMode = !g_safeMode; rebuildUI(); }
-void onNoDeathEffect(CCObject*) { g_noDeathEffect = !g_noDeathEffect; rebuildUI(); }
-void onInstantRespawn(CCObject*) { g_instantRespawn = !g_instantRespawn; rebuildUI(); }
-void onAutoPractice(CCObject*) { g_autoPractice = !g_autoPractice; rebuildUI(); }
-void onUnlockIcons(CCObject*) { g_unlockIcons = !g_unlockIcons; rebuildUI(); }
-void onInstantComplete(CCObject*) {
-if (auto pl = PlayLayer::get()) {
-this->onClose(nullptr);
-pl->playEndAnimationToPos({0.f, 0.f});
-}
-}
-void onResetAcc(CCObject*) { g_noclipTotalTicks = 0; g_noclipDeathTicks = 0; rebuildUI(); }
-void onLayoutMode(CCObject*) { g_layoutMode = !g_layoutMode; rebuildUI(); }
-void onNoPulse(CCObject*) { g_noPulse = !g_noPulse; rebuildUI(); }
-void onNoGlow(CCObject*) { g_noGlow = !g_noGlow; rebuildUI(); }
-void onNoWavePulse(CCObject*) { g_noWavePulse = !g_noWavePulse; rebuildUI(); }
-void onSolidWave(CCObject*) { g_solidWaveTrail = !g_solidWaveTrail; rebuildUI(); }
-void onHideTrail(CCObject*) { g_hideTrail = !g_hideTrail; rebuildUI(); }
-void onHideAttempts(CCObject*) { g_hideAttempts = !g_hideAttempts; rebuildUI(); }
-void onWaveSlider(CCObject* s) {
-auto slider = static_cast<SliderThumb*>(s);
-g_waveTrailSize = slider->getValue() * 3.0f;
-}
-void onResetVisuals(CCObject*) {
-g_layoutMode = false;
-g_noPulse = false;
-g_noGlow = false;
-g_noWavePulse = false;
-g_solidWaveTrail = false;
-g_hideTrail = false;
-g_hideAttempts = false;
-g_waveTrailSize = 1.0f;
-rebuildUI();
-}
-void onShowHud(CCObject*) { g_showHud = !g_showHud; rebuildUI(); }
-void onHudCps(CCObject*) { g_hudCps = !g_hudCps; rebuildUI(); }
-void onHudAcc(CCObject*) { g_hudAcc = !g_hudAcc; rebuildUI(); }
-void onHudTick(CCObject*) { g_hudTick = !g_hudTick; rebuildUI(); }
-void onHudSpeed(CCObject*) { g_hudSpeed = !g_hudSpeed; rebuildUI(); }
-void onHudScaleSlider(CCObject* s) {
-auto slider = static_cast<SliderThumb*>(s);
-g_hudScale = 0.3f + slider->getValue() * 0.9f;
-}
-void onHudOpacitySlider(CCObject* s) {
-auto slider = static_cast<SliderThumb*>(s);
-g_hudOpacity = static_cast(slider->getValue() * 255.0f);
-}
-void onResetHud(CCObject*) {
-g_showHud = true;
-g_hudCps = true;
-g_hudAcc = true;
-g_hudTick = false;
-g_hudSpeed = false;
-g_hudScale = 0.62f;
-g_hudOpacity = 255;
-rebuildUI();
-}
+    void addToggleRow(CCMenu* menu, char const* title, float y, bool value, SEL_MenuHandler cb) {
+        auto label = CCLabelBMFont::create(title, "bigFont.fnt");
+        label->setScale(0.38f);
+        label->setAnchorPoint({0.f, 0.5f});
+        label->setPosition({14.f, y});
+        m_contentLayer->addChild(label);
+
+        auto toggler = CCMenuItemToggler::createWithStandardSprites(
+            this, cb, 0.65f
+        );
+        toggler->toggle(value);
+        toggler->setPosition({262.f, y});
+        menu->addChild(toggler);
+    }
+
+    void rebuildCategoryView() {
+        m_contentLayer->removeAllChildrenWithCleanup(true);
+
+        for (size_t i = 0; i < m_tabButtons.size(); ++i) {
+            bool active = (static_cast<int>(g_state.activeCategory) == static_cast<int>(i));
+            m_tabButtons[i]->setColor(active ? ccColor3B{255, 255, 255} : ccColor3B{145, 152, 168});
+        }
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        m_contentLayer->addChild(menu);
+
+        switch (g_state.activeCategory) {
+            case StudioCategory::General: {
+                addToggleRow(menu, "Record Macro", 182.f, g_state.mode == BotMode::Record, menu_selector(MiniBotStudioPopup::onToggleRecord));
+                addToggleRow(menu, "Playback Macro", 148.f, g_state.mode == BotMode::Playback, menu_selector(MiniBotStudioPopup::onTogglePlayback));
+                addToggleRow(menu, "Live HUD (CPS & Accuracy)", 114.f, g_state.showHud, menu_selector(MiniBotStudioPopup::onToggleHud));
+                addToggleRow(menu, "Auto Safe Mode", 80.f, g_state.autoSafeMode, menu_selector(MiniBotStudioPopup::onToggleAutoSafe));
+                break;
+            }
+            case StudioCategory::Macros: {
+                auto info = CCLabelBMFont::create(
+                    fmt::format("Active: {} ({} inputs)", g_state.activeReplayFile, g_state.replay.actions.size()).c_str(),
+                    "chatFont.fnt"
+                );
+                info->setScale(0.68f);
+                info->setAnchorPoint({0.f, 0.5f});
+                info->setPosition({14.f, 184.f});
+                m_contentLayer->addChild(info);
+
+                addActionButton(menu, "Save .gdr2", 68.f, 138.f, menu_selector(MiniBotStudioPopup::onSaveReplay));
+                addActionButton(menu, "Import .gdr2", 206.f, 138.f, menu_selector(MiniBotStudioPopup::onImportReplay));
+                addActionButton(menu, "Clear Macro", 68.f, 94.f, menu_selector(MiniBotStudioPopup::onClearMacro));
+                break;
+            }
+            case StudioCategory::Physics: {
+                auto speedLbl = CCLabelBMFont::create("Speedhack Multiplier", "bigFont.fnt");
+                speedLbl->setScale(0.38f);
+                speedLbl->setAnchorPoint({0.f, 0.5f});
+                speedLbl->setPosition({14.f, 182.f});
+                m_contentLayer->addChild(speedLbl);
+
+                m_speedInput = TextInput::create(92.f, "1.00");
+                m_speedInput->setCommonFilter(CommonFilter::Float);
+                m_speedInput->setString(fmt::format("{:.2f}", g_state.speedhack));
+                m_speedInput->setPosition({232.f, 182.f});
+                m_speedInput->setCallback([this](std::string const& text) {
+                    if (auto parsed = geode::utils::numFromString<float>(text)) {
+                        g_state.speedhack = std::clamp(*parsed, 0.05f, 10.0f);
+                        refreshStatus(fmt::format("Speedhack set to {:.2f}x", g_state.speedhack));
+                    }
+                });
+                m_contentLayer->addChild(m_speedInput);
+
+                addToggleRow(menu, "1-Tick Frame Stepper", 142.f, g_state.frameStepperEnabled, menu_selector(MiniBotStudioPopup::onToggleStepper));
+                addActionButton(menu, "Advance +1 Tick", 146.f, 96.f, menu_selector(MiniBotStudioPopup::onStepTick));
+                break;
+            }
+            case StudioCategory::Assists: {
+                addToggleRow(menu, "Noclip", 182.f, g_state.noclip, menu_selector(MiniBotStudioPopup::onToggleNoclip));
+                addToggleRow(menu, "Safe Mode", 148.f, g_state.safeMode, menu_selector(MiniBotStudioPopup::onToggleSafeMode));
+                addToggleRow(menu, "Practice Checkpoint Fix", 114.f, g_state.practiceFix, menu_selector(MiniBotStudioPopup::onTogglePracticeFix));
+                break;
+            }
+            case StudioCategory::Visuals: {
+                addToggleRow(menu, "Show Player Hitboxes", 182.f, g_state.showHitboxes, menu_selector(MiniBotStudioPopup::onToggleHitboxes));
+                addToggleRow(menu, "Trajectory Preview", 148.f, g_state.trajectoryPreview, menu_selector(MiniBotStudioPopup::onToggleTrajectory));
+                break;
+            }
+            case StudioCategory::Replays: {
+                auto dirLabel = CCLabelBMFont::create("Eclipse .gdr2 Replay Storage", "bigFont.fnt");
+                dirLabel->setScale(0.36f);
+                dirLabel->setAnchorPoint({0.f, 0.5f});
+                dirLabel->setPosition({14.f, 182.f});
+                m_contentLayer->addChild(dirLabel);
+
+                addActionButton(menu, "Browse .gdr2 File", 146.f, 134.f, menu_selector(MiniBotStudioPopup::onImportReplay));
+                addActionButton(menu, "Export .gdr2 File", 146.f, 90.f, menu_selector(MiniBotStudioPopup::onExportReplay));
+                break;
+            }
+        }
+    }
+
+    void addActionButton(CCMenu* menu, char const* text, float x, float y, SEL_MenuHandler cb) {
+        auto spr = ButtonSprite::create(text, 110, true, "bigFont.fnt", "GJ_button_01.png", 26.f, 0.45f);
+        auto btn = CCMenuItemSpriteExtra::create(spr, this, cb);
+        btn->setPosition({x, y});
+        menu->addChild(btn);
+    }
+
+    void onToggleRecord(CCObject*) {
+        g_state.mode = (g_state.mode == BotMode::Record) ? BotMode::Disabled : BotMode::Record;
+        if (g_state.mode == BotMode::Record) {
+            g_state.replay.actions.clear();
+            g_state.currentTick = 0;
+        }
+        rebuildCategoryView();
+        refreshStatus(g_state.mode == BotMode::Record ? "Recording macro..." : "Recording stopped");
+    }
+
+    void onTogglePlayback(CCObject*) {
+        g_state.mode = (g_state.mode == BotMode::Playback) ? BotMode::Disabled : BotMode::Playback;
+        g_state.playbackCursor = 0;
+        rebuildCategoryView();
+        refreshStatus(g_state.mode == BotMode::Playback ? "Playback active" : "Playback stopped");
+    }
+
+    void onToggleHud(CCObject*) { g_state.showHud = !g_state.showHud; }
+    void onToggleAutoSafe(CCObject*) { g_state.autoSafeMode = !g_state.autoSafeMode; }
+    void onToggleStepper(CCObject*) {
+        g_state.frameStepperEnabled = !g_state.frameStepperEnabled;
+        refreshStatus(g_state.frameStepperEnabled ? "Frame Stepper armed (1 tick/step)" : "Frame Stepper disabled");
+    }
+    void onStepTick(CCObject*) {
+        g_state.frameStepperEnabled = true;
+        g_state.stepPending = true;
+        refreshStatus(fmt::format("Stepped to tick {}", g_state.currentTick + 1));
+    }
+    void onToggleNoclip(CCObject*) { g_state.noclip = !g_state.noclip; }
+    void onToggleSafeMode(CCObject*) { g_state.safeMode = !g_state.safeMode; }
+    void onTogglePracticeFix(CCObject*) { g_state.practiceFix = !g_state.practiceFix; }
+    void onToggleHitboxes(CCObject*) { g_state.showHitboxes = !g_state.showHitboxes; }
+    void onToggleTrajectory(CCObject*) { g_state.trajectoryPreview = !g_state.trajectoryPreview; }
+
+    void onClearMacro(CCObject*) {
+        g_state.replay.actions.clear();
+        g_state.playbackCursor = 0;
+        rebuildCategoryView();
+        refreshStatus("Macro cleared");
+    }
+
+    void onSaveReplay(CCObject*) {
+        asp::fs::Path outPath = getReplaysDirectory() / g_state.activeReplayFile;
+        if (Gdr2Codec::saveToFile(outPath, g_state.replay)) {
+            refreshStatus(fmt::format("Saved {}", pathFilenameString(outPath)));
+        } else {
+            refreshStatus("Failed to write .gdr2 replay");
+        }
+    }
+
+    void onImportReplay(CCObject*) {
+        geode::utils::file::FilePickOptions options;
+        options.defaultPath = getReplaysDirectory();
+        options.filters.push_back({"Eclipse Replay (.gdr2)", {"*.gdr2"}});
+
+        geode::async::spawn(
+            geode::utils::file::pick(geode::utils::file::PickMode::OpenFile, options),
+            [this](geode::Result<std::optional<asp::fs::Path>> res) {
+                if (res.isErr()) {
+                    refreshStatus("File picker error");
+                    return;
+                }
+                auto optPath = std::move(res).unwrap();
+                if (!optPath.has_value()) {
+                    refreshStatus("Import cancelled");
+                    return;
+                }
+                asp::fs::Path selectedPath = std::move(*optPath);
+                if (auto loaded = Gdr2Codec::loadFromFile(selectedPath)) {
+                    g_state.replay = std::move(*loaded);
+                    g_state.activeReplayFile = pathFilenameString(selectedPath);
+                    g_state.playbackCursor = 0;
+                    rebuildCategoryView();
+                    refreshStatus(fmt::format("Loaded {} ({} inputs)", g_state.activeReplayFile, g_state.replay.actions.size()));
+                } else {
+                    refreshStatus("Invalid .gdr2 replay file");
+                }
+            }
+        );
+    }
+
+    void onExportReplay(CCObject*) {
+        geode::utils::file::FilePickOptions options;
+        options.defaultPath = getReplaysDirectory() / g_state.activeReplayFile;
+        options.filters.push_back({"Eclipse Replay (.gdr2)", {"*.gdr2"}});
+
+        geode::async::spawn(
+            geode::utils::file::pick(geode::utils::file::PickMode::SaveFile, options),
+            [this](geode::Result<std::optional<asp::fs::Path>> res) {
+                if (res.isErr()) {
+                    refreshStatus("Export picker error");
+                    return;
+                }
+                auto optPath = std::move(res).unwrap();
+                if (!optPath.has_value()) {
+                    refreshStatus("Export cancelled");
+                    return;
+                }
+                asp::fs::Path destPath = std::move(*optPath);
+                if (Gdr2Codec::saveToFile(destPath, g_state.replay)) {
+                    g_state.activeReplayFile = pathFilenameString(destPath);
+                    refreshStatus(fmt::format("Exported {}", g_state.activeReplayFile));
+                } else {
+                    refreshStatus("Failed to export .gdr2");
+                }
+            }
+        );
+    }
+
 public:
-static MiniBotStudioPopup* create() {
-auto ret = new MiniBotStudioPopup();
-if (ret && ret->init()) {
-ret->autorelease();
-return ret;
-}
-CC_SAFE_DELETE(ret);
-return nullptr;
-}
+    static MiniBotStudioPopup* create() {
+        auto ret = new MiniBotStudioPopup();
+        if (ret && ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        CC_SAFE_DELETE(ret);
+        return nullptr;
+    }
 };
-static void toggleMiniBotStudio() {
-if (g_activePopup) {
-g_activePopup->removeFromParent();
-g_activePopup = nullptr;
-} else {
-auto pop = MiniBotStudioPopup::create();
-g_activePopup = pop;
-pop->show();
-}
-}
-class $modify(BotKeyboard, CCKeyboardDispatcher) {
-bool dispatchKeyboardMSG(enumKeyCodes key, bool down, bool repeat, double timestamp) {
-if (down && !repeat && key == KEY_Tab) {
-toggleMiniBotStudio();
-return true;
-}
-return CCKeyboardDispatcher::dispatchKeyboardMSG(key, down, repeat, timestamp);
-}
+
+// Minimalist Trigger: Solid White Circle + Centered Black Square
+class StudioTriggerOverlay : public CCNode {
+protected:
+    CCMenuItemSpriteExtra* m_triggerBtn = nullptr;
+
+    bool init() override {
+        if (!CCNode::init()) return false;
+
+        constexpr float kRadius = 15.f;
+        constexpr float kDiameter = kRadius * 2.f;
+        constexpr float kSquareSize = 10.f;
+
+        auto draw = CCDrawNode::create();
+        draw->setContentSize({kDiameter, kDiameter});
+
+        // Solid white circle
+        draw->drawDot({kRadius, kRadius}, kRadius, {1.f, 1.f, 1.f, 0.94f});
+
+        // Centered black square
+        float halfSq = kSquareSize * 0.5f;
+        CCPoint rectVerts[4] = {
+            {kRadius - halfSq, kRadius - halfSq},
+            {kRadius + halfSq, kRadius - halfSq},
+            {kRadius + halfSq, kRadius + halfSq},
+            {kRadius - halfSq, kRadius + halfSq}
+        };
+        draw->drawPolygon(rectVerts, 4, {0.f, 0.f, 0.f, 1.f}, 0.f, {0.f, 0.f, 0.f, 0.f});
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        this->addChild(menu);
+
+        m_triggerBtn = CCMenuItemSpriteExtra::create(
+            draw, this, menu_selector(StudioTriggerOverlay::onOpenStudio)
+        );
+        auto winSize = CCDirector::sharedDirector()->getWinSize();
+        m_triggerBtn->setPosition({26.f, winSize.height - 26.f});
+        menu->addChild(m_triggerBtn);
+
+        return true;
+    }
+
+    void onOpenStudio(CCObject*) {
+        if (auto popup = MiniBotStudioPopup::create()) {
+            popup->show();
+        }
+    }
+
+public:
+    static StudioTriggerOverlay* create() {
+        auto ret = new StudioTriggerOverlay();
+        if (ret && ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        CC_SAFE_DELETE(ret);
+        return nullptr;
+    }
 };
-class $modify(BotScheduler, CCScheduler) {
-void update(float dt) {
-g_sessionClock += static_cast(dt);
-if (g_frameStepActive) {
-if (g_frameStepPending) {
-g_frameStepPending = false;
-CCScheduler::update(1.0f / 240.0f);
-}
-return;
-}
-double baseDt = g_lock240Hz ? (1.0 / 240.0) : static_cast(dt);
-double effectiveDt = baseDt * g_speed;
-if (effectiveDt > 0.25) effectiveDt = 0.25;
-CCScheduler::update(static_cast(effectiveDt));
-}
+
+} // namespace minibot
+
+// CCScheduler hook for Speedhack & 1-Tick Frame Stepper
+class $modify(MiniBotSchedulerHook, cocos2d::CCScheduler) {
+    void update(float dt) override {
+        using namespace minibot;
+        if (g_state.frameStepperEnabled) {
+            if (!g_state.stepPending) {
+                return;
+            }
+            g_state.stepPending = false;
+            CCScheduler::update(1.0f / 240.0f);
+            return;
+        }
+        CCScheduler::update(dt * g_state.speedhack);
+    }
 };
-class $modify(BotGameLayer, GJBaseGameLayer) {
-void processCommands(float dt, bool isHalfTick, bool isLastTick) {
-if (g_freezePlayer && m_player1) {
-return;
-}
-if (g_mode == BotMode::Playback) {
-while (g_playbackIndex < g_macro.size() && g_macro[g_playbackIndex].frame <= g_currentFrame) {
-auto& action = g_macro[g_playbackIndex];
-GJBaseGameLayer::handleButton(action.push, action.button, action.player1);
-if (g_dualSync) {
-GJBaseGameLayer::handleButton(action.push, action.button, !action.player1);
-}
-g_playbackIndex++;
-}
-}
-GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
-if (g_jumpHack && m_player1) {
-m_player1->m_isOnGround = true;
-}
-if (g_mode != BotMode::Disabled) {
-g_currentFrame++;
-}
-}
-void handleButton(bool push, int button, bool player1) {
-if (push) {
-g_clickTimestamps.push_back(g_sessionClock);
-}
-if (g_mode == BotMode::Playback && g_ignoreInput) {
-return;
-}
-if (g_mode == BotMode::Record) {
-g_macro.push_back({g_currentFrame, button, push, player1});
-}
-GJBaseGameLayer::handleButton(push, button, player1);
-}
-void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objs, int count, float dt) {
-if (objs) {
-for (int i = 0; i < count; i++) {
-auto obj = (*objs)[i];
-if (!obj) continue;
-if (g_noSpikes && obj->m_objectType == GameObjectType::Hazard) return;
-if (g_noSolids && obj->m_objectType == GameObjectType::Solid) return;
-}
-}
-GJBaseGameLayer::collisionCheckObjects(player, objs, count, dt);
-}
+
+// PlayLayer hook for Live CPS, Noclip Accuracy HUD, Macro Playback, and Trigger Overlay
+class $modify(MiniBotPlayLayerHook, PlayLayer) {
+    struct Fields {
+        CCLabelBMFont* m_hudLabel = nullptr;
+        bool m_collidedThisTick = false;
+    };
+
+    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+
+        using namespace minibot;
+        g_state.currentTick = 0;
+        g_state.playbackCursor = 0;
+        g_state.resetTelemetry();
+        if (level) {
+            g_state.replay.levelName = level->m_levelName;
+            g_state.replay.levelId = static_cast<uint32_t>(level->m_levelID.value());
+        }
+
+        // Attach minimalist white-circle / black-square trigger
+        auto trigger = StudioTriggerOverlay::create();
+        trigger->setZOrder(1050);
+        this->addChild(trigger);
+
+        // Live CPS & Noclip Accuracy HUD
+        auto winSize = CCDirector::sharedDirector()->getWinSize();
+        m_fields->m_hudLabel = CCLabelBMFont::create("CPS: 0.0 | Acc: 100.00%", "chatFont.fnt");
+        m_fields->m_hudLabel->setScale(0.65f);
+        m_fields->m_hudLabel->setOpacity(210);
+        m_fields->m_hudLabel->setAnchorPoint({1.f, 1.f});
+        m_fields->m_hudLabel->setPosition({winSize.width - 12.f, winSize.height - 10.f});
+        m_fields->m_hudLabel->setZOrder(1040);
+        this->addChild(m_fields->m_hudLabel);
+
+        return true;
+    }
+
+    void postUpdate(float dt) {
+        PlayLayer::postUpdate(dt);
+
+        using namespace minibot;
+        ++g_state.currentTick;
+        ++g_state.totalFrameTicks;
+        if (m_fields->m_collidedThisTick) {
+            ++g_state.collisionFrameTicks;
+            m_fields->m_collidedThisTick = false;
+        }
+
+        // Execute scheduled .gdr2 playback inputs on matching tick
+        if (g_state.mode == BotMode::Playback) {
+            auto const& actions = g_state.replay.actions;
+            while (g_state.playbackCursor < actions.size() &&
+                   actions[g_state.playbackCursor].tick <= g_state.currentTick) {
+                auto const& act = actions[g_state.playbackCursor];
+                if (act.down) {
+                    this->pushButton(act.button, !act.player2);
+                } else {
+                    this->releaseButton(act.button, !act.player2);
+                }
+                ++g_state.playbackCursor;
+            }
+        }
+
+        if (m_fields->m_hudLabel) {
+            m_fields->m_hudLabel->setVisible(g_state.showHud);
+            if (g_state.showHud) {
+                using clock = std::chrono::steady_clock;
+                double nowSec = std::chrono::duration<double>(clock::now().time_since_epoch()).count();
+                float cps = g_state.liveCps(nowSec);
+                float acc = g_state.noclipAccuracy();
+                m_fields->m_hudLabel->setString(
+                    fmt::format("CPS: {:.1f} | Acc: {:.2f}%", cps, acc).c_str()
+                );
+            }
+        }
+    }
+
+    void destroyPlayer(PlayerObject* player, GameObject* obj) {
+        using namespace minibot;
+        m_fields->m_collidedThisTick = true;
+        if (g_state.noclip) {
+            return;
+        }
+        PlayLayer::destroyPlayer(player, obj);
+    }
+
+    void resetLevel() {
+        PlayLayer::resetLevel();
+        using namespace minibot;
+        g_state.currentTick = 0;
+        g_state.playbackCursor = 0;
+        g_state.resetTelemetry();
+    }
+
+    void levelComplete() {
+        using namespace minibot;
+        bool shouldProtect = g_state.safeMode || (g_state.autoSafeMode && (g_state.noclip || g_state.mode == BotMode::Playback || g_state.speedhack != 1.0f));
+        if (shouldProtect) {
+            this->resetLevel();
+            return;
+        }
+        PlayLayer::levelComplete();
+    }
 };
-class $modify(BotPlayLayer, PlayLayer) {
-struct Fields {
-CCLabelBMFont* m_hudLabel = nullptr;
-bool m_diedThisTick = false;
-};
-bool init(GJGameLevel* level, bool dontCreateObjects) {
-if (!PlayLayer::init(level, dontCreateObjects)) return false;
-if (g_autoPractice && !m_isPracticeMode) {
-this->togglePracticeMode(true);
-}
-auto win = CCDirector::sharedDirector()->getWinSize();
-m_fields->m_hudLabel = CCLabelBMFont::create("", "chatFont.fnt");
-m_fields->m_hudLabel->setAnchorPoint({0.f, 1.f});
-m_fields->m_hudLabel->setPosition({10.f, win.height - 8.f});
-m_fields->m_hudLabel->setZOrder(500);
-this->addChild(m_fields->m_hudLabel);
-return true;
-}
-void postUpdate(float dt) {
-PlayLayer::postUpdate(dt);
-g_noclipTotalTicks++;
-if (m_fields->m_diedThisTick) {
-g_noclipDeathTicks++;
-m_fields->m_diedThisTick = false;
-}
-if (m_attemptLabel) {
-m_attemptLabel->setVisible(!g_hideAttempts);
-}
-if (m_player1 && m_player1->m_regularTrail) {
-m_player1->m_regularTrail->setVisible(!g_hideTrail);
-}
-if (m_fields->m_hudLabel) {
-m_fields->m_hudLabel->setVisible(g_showHud);
-m_fields->m_hudLabel->setScale(g_hudScale);
-m_fields->m_hudLabel->setOpacity(static_cast(g_hudOpacity));
-if (g_showHud) {
-std::string hudStr;
-if (g_hudCps) {
-hudStr += "CPS: " + std::to_string(getCurrentCPS()) + "  ";
-}
-if (g_hudAcc) {
-char accBuf[32];
-std::snprintf(accBuf, sizeof(accBuf), "Acc: %.2f%%  ", getNoclipAccuracy());
-hudStr += accBuf;
-}
-if (g_hudTick) {
-hudStr += "Tick: " + std::to_string(g_currentFrame) + "  ";
-}
-if (g_hudSpeed) {
-char spBuf[32];
-std::snprintf(spBuf, sizeof(spBuf), "%.4gx", g_speed);
-hudStr += spBuf;
-}
-m_fields->m_hudLabel->setString(hudStr.c_str());
-}
-}
-}
-void destroyPlayer(PlayerObject* player, GameObject* obj) {
-m_fields->m_diedThisTick = true;
-if (g_stopOnDeath && g_mode == BotMode::Record) {
-g_mode = BotMode::Disabled;
-}
-if (g_noclip) return;
-PlayLayer::destroyPlayer(player, obj);
-if (g_instantRespawn) {
-this->resetLevel();
-}
-}
-void resetLevel() {
-PlayLayer::resetLevel();
-g_frameStepActive = false;
-g_noclipTotalTicks = 0;
-g_noclipDeathTicks = 0;
-if (g_practiceFix && m_isPracticeMode && !g_checkpoints.empty()) {
-auto& cp = g_checkpoints.back();
-g_currentFrame = cp.frame;
-if (g_mode == BotMode::Record) {
-if (g_macro.size() > cp.macroSize) {
-g_macro.resize(cp.macroSize);
-}
-if (g_releaseFix) {
-g_macro.push_back({g_currentFrame, 1, false, true});
-g_macro.push_back({g_currentFrame, 1, false, false});
-}
-} else if (g_mode == BotMode::Playback) {
-g_playbackIndex = cp.macroSize;
-}
-} else {
-g_currentFrame = 0;
-g_playbackIndex = 0;
-g_checkpoints.clear();
-if (g_mode == BotMode::Record) {
-g_macro.clear();
-}
-}
-}
-void storeCheckpoint(CheckpointObject* cp) {
-PlayLayer::storeCheckpoint(cp);
-g_checkpoints.push_back({g_currentFrame, g_macro.size()});
-}
-void removeCheckpoint(bool first) {
-PlayLayer::removeCheckpoint(first);
-if (!g_checkpoints.empty()) {
-g_checkpoints.pop_back();
-}
-}
-void levelComplete() {
-if (g_autoSaveWin && !g_macro.empty()) {
-saveReplayFile(getCurrentReplayFullPath());
-}
-if (g_safeMode) {
-this->resetLevel();
-return;
-}
-PlayLayer::levelComplete();
-}
-};
-class $modify(BotStats, GameStatsManager) {
-bool isItemUnlocked(UnlockType type, int key) {
-if (g_unlockIcons) return true;
-return GameStatsManager::isItemUnlocked(type, key);
-}
-};
-class $modify(BotMenuLayer, MenuLayer) {
-bool init() override {
-if (!MenuLayer::init()) return false;
-auto win = CCDirector::sharedDirector()->getWinSize();
-auto sprite = createWhiteCircleBlackSquareTrigger();
-auto btn = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(BotMenuLayer::onOpenStudio));
-auto menu = CCMenu::create();
-menu->addChild(btn);
-menu->setPosition({win.width / 2.f, win.height - 46.f});
-menu->setZOrder(9999);
-this->addChild(menu);
-return true;
-}
-void onOpenStudio(CCObject*) {
-toggleMiniBotStudio();
-}
-};
-class $modify(BotPauseLayer, PauseLayer) {
-void customSetup() override {
-PauseLayer::customSetup();
-auto win = CCDirector::sharedDirector()->getWinSize();
-auto sprite = createWhiteCircleBlackSquareTrigger();
-auto btn = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(BotPauseLayer::onOpenStudio));
-auto menu = CCMenu::create();
-menu->addChild(btn);
-menu->setPosition({win.width / 2.f, win.height - 46.f});
-menu->setZOrder(9999);
-this->addChild(menu);
-}
-void onOpenStudio(CCObject*) {
-toggleMiniBotStudio();
-}
+
+// GJBaseGameLayer hook to capture inputs for recording & live CPS tracking
+class $modify(MiniBotInputHook, GJBaseGameLayer) {
+    void handleButton(bool down, int button, bool isPlayer1) {
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+
+        using namespace minibot;
+        if (down) {
+            using clock = std::chrono::steady_clock;
+            double nowSec = std::chrono::duration<double>(clock::now().time_since_epoch()).count();
+            g_state.clickTimestamps.push_back(nowSec);
+        }
+
+        if (g_state.mode == BotMode::Record && m_player1) {
+            PlayerObject* target = isPlayer1 ? m_player1 : m_player2;
+            MacroAction act;
+            act.tick = g_state.currentTick;
+            act.button = static_cast<uint8_t>(button);
+            act.down = down;
+            act.player2 = !isPlayer1;
+            if (target) {
+                act.x = target->getPositionX();
+                act.y = target->getPositionY();
+                act.yVel = target->m_yVelocity;
+            }
+            g_state.replay.actions.push_back(act);
+            g_state.replay.totalTicks = g_state.currentTick;
+        }
+    }
 };
