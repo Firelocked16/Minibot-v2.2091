@@ -101,12 +101,17 @@ static std::string g_activeReplayName = "macro.gdr2";
 class MiniBotStudioPopup;
 static MiniBotStudioPopup* g_activePopup = nullptr;
 
+static std::string pathFilenameString(const asp::fs::Path& p) {
+    auto fn = p.filename();
+    return fn.has_value() ? asp::fs::Path(fn.value()).string() : std::string("macro.gdr2");
+}
+
 static asp::fs::Path getEclipseReplaysDir() {
     auto configDir = Mod::get()->getConfigDir();
     auto parentOpt = configDir.parent();
     asp::fs::Path baseDir = parentOpt.has_value() ? asp::fs::Path(parentOpt.value()) : configDir;
     auto dir = baseDir / "eclipse.eclipse-menu" / "replays";
-    (void)asp::fs::createDirAll(dir);
+    (void)geode::utils::file::createDirectoryAll(dir);
     return dir;
 }
 
@@ -119,7 +124,7 @@ static asp::fs::Path getCurrentReplayFullPath() {
 
 static void saveReplayFile(const asp::fs::Path& path) {
     if (auto parentOpt = path.parent(); parentOpt.has_value()) {
-        (void)asp::fs::createDirAll(asp::fs::Path(parentOpt.value()));
+        (void)geode::utils::file::createDirectoryAll(asp::fs::Path(parentOpt.value()));
     }
     std::ofstream out(path.string(), std::ios::binary);
     if (!out.is_open()) return;
@@ -297,10 +302,10 @@ protected:
         menu->addChild(item);
     }
 
-    void addActionButton(CCMenu* menu, const char* label, CCPoint pos, SEL_MenuHandler cb, float w = 152.f, ccColor3B bg = ccc3(28, 28, 28)) {
-        auto card = CCScale9Sprite::create("square02_small.png");
-        card->setColor(bg);
 Use code with caution.
+void addActionButton(CCMenu* menu, const char* label, CCPoint pos, SEL_MenuHandler cb, float w = 152.f, ccColor3B bg = ccc3(28, 28, 28)) {
+auto card = CCScale9Sprite::create("square02_small.png");
+card->setColor(bg);
 card->setContentSize({w, 24.f});
 auto title = CCLabelBMFont::create(label, "bigFont.fnt");
 title->setColor(ccc3(255, 255, 255));
@@ -368,7 +373,7 @@ addActionButton(menu, "Reset Frame to 0", {col2, r6}, menu_selector(MiniBotStudi
 }
 else if (m_tab == 1) {
 std::string displayPath = g_selectedReplayPath.has_value()
-? asp::fs::Path(g_selectedReplayPath->filename()).string()
+? pathFilenameString(g_selectedReplayPath.value())
 : g_activeReplayName;
 auto fileHeader = CCLabelBMFont::create(("Active Replay: " + displayPath).c_str(), "bigFont.fnt");
 fileHeader->setColor(ccc3(20, 20, 20));
@@ -548,11 +553,11 @@ opts.defaultPath = getEclipseReplaysDir();
 opts.filters = {{"GD Replay (.gdr2)", {".gdr2", ".gdr", "*.mbot"}}};
 geode::async::spawn(
 geode::utils::file::pick(geode::utils::file::PickMode::OpenFile, opts),
-[](Result<std::optionalasp::fs::Path> res) {
+[](geode::Result<std::optionalasp::fs::Path> res) {
 if (res.isOk() && res.unwrap().has_value()) {
 auto picked = res.unwrap().value();
 g_selectedReplayPath = picked;
-g_activeReplayName = asp::fs::Path(picked.filename()).string();
+g_activeReplayName = pathFilenameString(picked);
 if (loadReplayFile(picked)) {
 if (g_activePopup) g_activePopup->rebuildUI();
 FLAlertLayer::create("MiniBot", ("Loaded: " + g_activeReplayName).c_str(), "OK")->show();
