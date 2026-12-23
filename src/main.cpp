@@ -137,7 +137,7 @@ public:
     static constexpr uint16_t kFormatVersion = 2;
 
     static bool saveToFile(asp::fs::Path const& targetPath, ReplayMetadata const& meta) {
-        (void)geode::utils::file::createDirectoryAll(targetPath.parent());
+                if (auto p = targetPath.parent(); p.has_value()) (void)geode::utils::file::createDirectoryAll(*p);
         std::ofstream out(targetPath.native(), std::ios::binary | std::ios::trunc);
         if (!out.is_open()) return false;
 
