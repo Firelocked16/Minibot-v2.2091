@@ -436,17 +436,6 @@ protected:
                 });
                 m_contentLayer->addChild(m_speedInput);
 
-                addBindToggle(menu, "Physics Bypass (360 TPS)", 156.f, &g_state.physicsBypass);
-                addBindToggle(menu, "1-Tick Frame Stepper", 128.f, &g_state.frameStepperEnabled);
-                addBindToggle(menu, "Lock 240Hz Physics Step", 100.f, &g_state.lock240Tps);
-                addBindToggle(menu, "Freeze Player", 72.f, &g_state.freezePlayer);
-                addActionButton(menu, "Advance +1 Tick", 146.f, 34.f, menu_selector(MiniBotStudioPopup::onStepTick));
-                break;
-            }
-
-                });
-                m_contentLayer->addChild(m_speedInput);
-
                 addBindToggle(menu, "1-Tick Frame Stepper", 156.f, &g_state.frameStepperEnabled);
                 addBindToggle(menu, "Lock 240Hz Physics Step", 128.f, &g_state.lock240Tps);
                 addBindToggle(menu, "Freeze Player", 100.f, &g_state.freezePlayer);
@@ -708,23 +697,6 @@ public:
     }
 };
 
-    void onOpenStudio(CCObject*) {
-        if (auto popup = MiniBotStudioPopup::create()) {
-            popup->show();
-        }
-    }
-
-public:
-    static StudioTriggerOverlay* create() {
-        auto ret = new StudioTriggerOverlay();
-        if (ret && ret->init()) {
-            ret->autorelease();
-            return ret;
-        }
-        CC_SAFE_DELETE(ret);
-        return nullptr;
-    }
-};
 
 } // namespace minibot
 
