@@ -703,23 +703,27 @@ class $modify(MiniBotPlayLayerHook, PlayLayer) {
 
 // GJBaseGameLayer hook to capture inputs for recording & live CPS tracking
 class $modify(MiniBotInputHook, GJBaseGameLayer) {
-    void handleButton(bool down, int button, bool isPlayer1) {
-        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+    void queueButton(int button, bool push, bool isPlayer2) {
+        GJBaseGameLayer::queueButton(button, push, isPlayer2);
 
         using namespace minibot;
-        if (down) {
+        if (g_state.mode == BotMode::Playback) {
+            return;
+        }
+
+        if (push) {
             using clock = std::chrono::steady_clock;
             double nowSec = std::chrono::duration<double>(clock::now().time_since_epoch()).count();
             g_state.clickTimestamps.push_back(nowSec);
         }
 
-        if (g_state.mode == BotMode::Record && m_player1) {
-            PlayerObject* target = isPlayer1 ? m_player1 : m_player2;
+        if (g_state.mode == BotMode::Record) {
+            PlayerObject* target = isPlayer2 ? m_player2 : m_player1;
             MacroAction act;
             act.tick = g_state.currentTick;
             act.button = static_cast<uint8_t>(button);
-            act.down = down;
-            act.player2 = !isPlayer1;
+            act.down = push;
+            act.player2 = isPlayer2;
             if (target) {
                 act.x = target->getPositionX();
                 act.y = target->getPositionY();
