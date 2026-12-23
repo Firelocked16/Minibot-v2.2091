@@ -14,6 +14,9 @@
 #include <Geode/loader/SettingV3.hpp>
 #include <Geode/modify/GameStatsManager.hpp>  
 #include <Geode/modify/CCScheduler.hpp>
+#include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/CCKeyboardDispatcher.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -79,6 +82,7 @@ struct StudioState {
     bool frameStepperEnabled = false;
     bool stepPending = false;
     bool lock240Tps = false;
+    bool isBotInjecting = false;
     bool physicsBypass = false;
     float physicsTps = 360.0f;
     bool noMirrorPortal = false;
@@ -163,8 +167,17 @@ inline std::string pathFilenameString(asp::fs::Path const& path) {
 inline asp::fs::Path getReplaysDirectory() {
     asp::fs::Path dir = Mod::get()->getSaveDir() / "replays";
     (void)geode::utils::file::createDirectoryAll(dir);
+    asp::fs::Path placeholder = dir / "autosave.gdr2";
+    if (!asp::fs::exists(placeholder)) {
+        std::ofstream out(placeholder.native(), std::ios::binary);
+        if (out.is_open()) {
+            const char emptyHeader[26] = {'G', 'D', 'R', '2', 2, 0};
+            out.write(emptyHeader, sizeof(emptyHeader));
+        }
+    }
     return dir;
 }
+
 
 // Eclipse .gdr2 binary serialization & deserialization
 class Gdr2Codec {
@@ -655,7 +668,7 @@ protected:
             {kRadius + halfSq, kRadius + halfSq},
             {kRadius - halfSq, kRadius + halfSq}
         };
-        draw->drawPolygon(rectVerts, 4, {0.f, 0.f, 0.f, 0.f}, 1.5f, {0.f, 0.f, 0.f, 1.f});
+                draw->drawPolygon(rectVerts, 4, {0.f, 0.f, 0.f, 0.f}, 0.75f, {0.f, 0.f, 0.f, 1.f});
 
         auto menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
@@ -790,7 +803,9 @@ class $modify(MiniBotPlayLayerHook, PlayLayer) {
             while (g_state.playbackCursor < actions.size() &&
                    actions[g_state.playbackCursor].tick <= g_state.currentTick) {
                 auto const& act = actions[g_state.playbackCursor];
-                GJBaseGameLayer::handleButton(act.down, act.button, !act.player2);
+                                g_state.isBotInjecting = true;
+                this->queueButton(act.button, act.down, act.player2, 0.0);
+                g_state.isBotInjecting = false;
                 ++g_state.playbackCursor;
             }
         }
@@ -887,6 +902,42 @@ class $modify(MiniBotInputHook, GJBaseGameLayer) {
             m_player1->m_isOnGround = true;
         }
     }
+class $modify(MiniBotMenuHook, MenuLayer) {
+    bool init() override {
+        if (!MenuLayer::init()) return false;
+        auto trigger = minibot::StudioTriggerOverlay::create();
+        trigger->setZOrder(1050);
+        this->addChild(trigger);
+        return true;
+    }
+};
+
+class $modify(MiniBotPauseHook, PauseLayer) {
+    void customSetup() override {
+        PauseLayer::customSetup();
+        auto trigger = minibot::StudioTriggerOverlay::create();
+        trigger->setZOrder(1050);
+        this->addChild(trigger);
+    }
+};
+
+class $modify(MiniBotKeyHook, CCKeyboardDispatcher) {
+    bool dispatchKeyboardMSG(enumKeyCodes key, bool down, bool repeat, double timestamp) {
+        if (down && !repeat && key == KEY_Tab) {
+            if (auto scene = CCScene::get()) {
+                if (auto existing = scene->getChildByID("minibot-studio-popup")) {
+                    existing->removeFromParent();
+                } else if (auto popup = minibot::MiniBotStudioPopup::create()) {
+                    popup->setID("minibot-studio-popup");
+                    popup->show();
+                }
+            }
+            return true;
+        }
+        return CCKeyboardDispatcher::dispatchKeyboardMSG(key, down, repeat, timestamp);
+    }
+};
+
 
     void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objs, int count, float dt) {
         using namespace minibot;
