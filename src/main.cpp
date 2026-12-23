@@ -35,7 +35,7 @@ using namespace geode::prelude;
 
 static std::string pathFilenameString(asp::fs::Path const& path) {
     if (auto optView = path.filename(); optView.has_value()) {
-        auto sv = optView->native();
+        auto sv = *optStem;
         return std::string(sv.begin(), sv.end());
     }
     return "replay.gdr2";
@@ -256,7 +256,7 @@ public:
 
     // Eclipse .gdr2 Binary & Text Compatible Serializer / Deserializer
     bool saveGDR2(asp::fs::Path const& filePath) {
-        ensureDirectoryExists(filePath.parent());
+        if (auto p = filePath.parent(); p.has_value()) ensureDirectoryExists(asp::fs::Path(*p));
         std::ofstream out(pathFullString(filePath), std::ios::binary | std::ios::trunc);
         if (!out.is_open()) return false;
 
