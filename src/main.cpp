@@ -63,35 +63,67 @@ struct ReplayMetadata {
     std::vector<MacroAction> actions;
 };
 
+struct CheckpointSnapshot {
+    uint32_t tick = 0;
+    size_t actionCount = 0;
+};
+
 struct StudioState {
     BotMode mode = BotMode::Disabled;
     StudioCategory activeCategory = StudioCategory::General;
 
-    // Timing & Speedhack
+    // Global & Physics
     float speedhack = 1.0f;
     bool frameStepperEnabled = false;
     bool stepPending = false;
+    bool lock240Tps = false;
+    bool noMirrorPortal = false;
+    bool freezePlayer = false;
     uint32_t currentTick = 0;
     size_t playbackCursor = 0;
 
-    // Assists
+    // Player & Level
     bool noclip = false;
+    bool noSpikes = false;
+    bool noSolids = false;
+    bool jumpHack = false;
     bool safeMode = true;
     bool autoSafeMode = true;
     bool practiceFix = true;
+    bool ignoreInputOnPlayback = true;
+    bool autoSaveOnWin = false;
+    bool stopOnDeath = false;
+    bool noDeathEffect = false;
+    bool instantRespawn = false;
+    bool autoPractice = false;
+
+    // Visuals & Bypass
+    bool layoutMode = false;
+    bool noPulse = false;
+    bool noGlow = false;
+    bool noWavePulse = false;
+    bool solidWaveTrail = false;
+    bool hideTrail = false;
+    bool hideAttempts = false;
     bool showHitboxes = false;
     bool trajectoryPreview = false;
+    bool unlockAllIcons = false;
 
-    // HUD Telemetry
+    // Labels / HUD Telemetry
     bool showHud = true;
+    bool hudShowCps = true;
+    bool hudShowAcc = true;
+    bool hudShowTick = false;
+    bool hudShowSpeed = false;
     uint64_t totalFrameTicks = 0;
     uint64_t collisionFrameTicks = 0;
     std::deque<double> clickTimestamps;
+    std::vector<CheckpointSnapshot> checkpoints;
 
     // Active Replay
     ReplayMetadata replay;
     std::string activeReplayFile = "autosave.gdr2";
-    std::string statusBanner = "Ready (Geode 6.1.0 / GD 2.2091)";
+    std::string statusBanner = "Eclipse + MiniBot Studio Ready";
 
     void resetTelemetry() {
         totalFrameTicks = 0;
