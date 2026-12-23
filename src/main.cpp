@@ -345,7 +345,7 @@ protected:
         menu->addChild(toggler);
     }
 
-    void rebuildCategoryView() {
+
             void addBindToggle(CCMenu* menu, char const* title, float y, bool* target) {
         auto label = CCLabelBMFont::create(title, "bigFont.fnt");
         label->setScale(0.38f);
