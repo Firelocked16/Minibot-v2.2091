@@ -79,6 +79,8 @@ struct StudioState {
     bool frameStepperEnabled = false;
     bool stepPending = false;
     bool lock240Tps = false;
+    bool physicsBypass = false;
+    float physicsTps = 360.0f;
     bool noMirrorPortal = false;
     bool freezePlayer = false;
     uint32_t currentTick = 0;
@@ -380,27 +382,38 @@ protected:
         m_contentLayer->addChild(menu);
 
         switch (g_state.activeCategory) {
-            case StudioCategory::General: {
-                addToggleRow(menu, "Record Macro", 190.f, g_state.mode == BotMode::Record, menu_selector(MiniBotStudioPopup::onToggleRecord));
-                addToggleRow(menu, "Playback Macro", 162.f, g_state.mode == BotMode::Playback, menu_selector(MiniBotStudioPopup::onTogglePlayback));
-                addBindToggle(menu, "Ignore Input on Playback", 134.f, &g_state.ignoreInputOnPlayback);
-                addBindToggle(menu, "Auto-Save Replay on Win", 106.f, &g_state.autoSaveOnWin);
-                addBindToggle(menu, "Stop Recording on Death", 78.f, &g_state.stopOnDeath);
-                addBindToggle(menu, "Auto Safe Mode", 50.f, &g_state.autoSafeMode);
+                        case StudioCategory::General: {
+                const char* modeLabel = (g_state.mode == BotMode::Record) ? "Mode: RECORD" :
+                                        (g_state.mode == BotMode::Playback) ? "Mode: PLAYBACK" : "Mode: DISABLED";
+                addActionButton(menu, modeLabel, 146.f, 188.f, menu_selector(MiniBotStudioPopup::onCycleBotMode));
+
+                if (g_state.mode == BotMode::Record) {
+                    addActionButton(menu, "New .gdr2", 76.f, 152.f, menu_selector(MiniBotStudioPopup::onNewMacro));
+                    addActionButton(menu, "Save .gdr2", 214.f, 152.f, menu_selector(MiniBotStudioPopup::onSaveReplay));
+                } else if (g_state.mode == BotMode::Playback) {
+                    addActionButton(menu, "New", 54.f, 152.f, menu_selector(MiniBotStudioPopup::onNewMacro));
+                    addActionButton(menu, "Save", 146.f, 152.f, menu_selector(MiniBotStudioPopup::onSaveReplay));
+                    addActionButton(menu, "Load .gdr2", 238.f, 152.f, menu_selector(MiniBotStudioPopup::onImportReplay));
+                }
+
+                addBindToggle(menu, "Ignore Input on Playback", 116.f, &g_state.ignoreInputOnPlayback);
+                addBindToggle(menu, "Auto-Save Replay on Win", 88.f, &g_state.autoSaveOnWin);
+                addBindToggle(menu, "Stop Recording on Death", 60.f, &g_state.stopOnDeath);
+                addBindToggle(menu, "Auto Safe Mode", 32.f, &g_state.autoSafeMode);
                 break;
             }
             case StudioCategory::Macros: {
                 auto info = CCLabelBMFont::create(
-                    fmt::format("Active: {} ({} inputs)", g_state.activeReplayFile, g_state.replay.actions.size()).c_str(), "chatFont.fnt"
+                    fmt::format("File: {} ({} inputs)", g_state.activeReplayFile, g_state.replay.actions.size()).c_str(), "chatFont.fnt"
                 );
                 info->setScale(0.68f);
                 info->setAnchorPoint({0.f, 0.5f});
                 info->setPosition({14.f, 188.f});
                 m_contentLayer->addChild(info);
 
-                addActionButton(menu, "Save .gdr2", 76.f, 146.f, menu_selector(MiniBotStudioPopup::onSaveReplay));
-                addActionButton(menu, "Import .gdr2", 214.f, 146.f, menu_selector(MiniBotStudioPopup::onImportReplay));
-                addActionButton(menu, "Clear Macro", 76.f, 104.f, menu_selector(MiniBotStudioPopup::onClearMacro));
+                addActionButton(menu, "New .gdr2", 76.f, 146.f, menu_selector(MiniBotStudioPopup::onNewMacro));
+                addActionButton(menu, "Save .gdr2", 214.f, 146.f, menu_selector(MiniBotStudioPopup::onSaveReplay));
+                addActionButton(menu, "Load .gdr2", 76.f, 104.f, menu_selector(MiniBotStudioPopup::onImportReplay));
                 addActionButton(menu, "Trim Last 10", 214.f, 104.f, menu_selector(MiniBotStudioPopup::onTrimMacro));
                 break;
             }
@@ -420,6 +433,17 @@ protected:
                         g_state.speedhack = std::clamp(*parsed, 0.0001f, 100.0f);
                         refreshStatus(fmt::format("Speedhack set to {:.4f}x", g_state.speedhack));
                     }
+                });
+                m_contentLayer->addChild(m_speedInput);
+
+                addBindToggle(menu, "Physics Bypass (360 TPS)", 156.f, &g_state.physicsBypass);
+                addBindToggle(menu, "1-Tick Frame Stepper", 128.f, &g_state.frameStepperEnabled);
+                addBindToggle(menu, "Lock 240Hz Physics Step", 100.f, &g_state.lock240Tps);
+                addBindToggle(menu, "Freeze Player", 72.f, &g_state.freezePlayer);
+                addActionButton(menu, "Advance +1 Tick", 146.f, 34.f, menu_selector(MiniBotStudioPopup::onStepTick));
+                break;
+            }
+
                 });
                 m_contentLayer->addChild(m_speedInput);
 
@@ -479,6 +503,31 @@ protected:
         g_state.playbackCursor = 0;
         rebuildCategoryView();
         refreshStatus(g_state.mode == BotMode::Playback ? "Playback active" : "Playback stopped");
+    }
+    void onCycleBotMode(CCObject*) {
+        if (g_state.mode == BotMode::Disabled) {
+            g_state.mode = BotMode::Record;
+            refreshStatus("Mode: RECORD (.gdr2)");
+        } else if (g_state.mode == BotMode::Record) {
+            g_state.mode = BotMode::Playback;
+            g_state.playbackCursor = 0;
+            refreshStatus("Mode: PLAYBACK (.gdr2)");
+        } else {
+            g_state.mode = BotMode::Disabled;
+            refreshStatus("Mode: DISABLED");
+        }
+        rebuildCategoryView();
+    }
+
+    void onNewMacro(CCObject*) {
+        g_state.replay.actions.clear();
+        g_state.currentTick = 0;
+        g_state.playbackCursor = 0;
+        g_state.checkpoints.clear();
+        std::time_t now = std::time(nullptr);
+        g_state.activeReplayFile = fmt::format("macro_{}.gdr2", static_cast<long long>(now));
+        rebuildCategoryView();
+        refreshStatus(fmt::format("New macro: {}", g_state.activeReplayFile));
     }
 
     void onStepTick(CCObject*) {
@@ -589,22 +638,27 @@ public:
 // Minimalist Trigger: Solid White Circle + Centered Black Square
 class StudioTriggerOverlay : public CCNode {
 protected:
-    CCMenuItemSpriteExtra* m_triggerBtn = nullptr;
-
     bool init() override {
         if (!CCNode::init()) return false;
 
-        constexpr float kRadius = 15.f;
+        constexpr float kRadius = 16.f;
         constexpr float kDiameter = kRadius * 2.f;
         constexpr float kSquareSize = 10.f;
+        constexpr int kSegs = 48;
 
         auto draw = CCDrawNode::create();
         draw->setContentSize({kDiameter, kDiameter});
 
-        // Solid white circle
-        draw->drawDot({kRadius, kRadius}, kRadius, {1.f, 1.f, 1.f, 0.94f});
+        CCPoint circleVerts[kSegs];
+        for (int i = 0; i < kSegs; ++i) {
+            float angle = (2.f * 3.14159265f * i) / kSegs;
+            circleVerts[i] = CCPoint{
+                kRadius + std::cos(angle) * kRadius,
+                kRadius + std::sin(angle) * kRadius
+            };
+        }
+        draw->drawPolygon(circleVerts, kSegs, {1.f, 1.f, 1.f, 0.96f}, 1.f, {0.1f, 0.1f, 0.1f, 0.9f});
 
-        // Centered black square
         float halfSq = kSquareSize * 0.5f;
         CCPoint rectVerts[4] = {
             {kRadius - halfSq, kRadius - halfSq},
@@ -612,21 +666,47 @@ protected:
             {kRadius + halfSq, kRadius + halfSq},
             {kRadius - halfSq, kRadius + halfSq}
         };
-        draw->drawPolygon(rectVerts, 4, {0.f, 0.f, 0.f, 1.f}, 0.f, {0.f, 0.f, 0.f, 0.f});
+        draw->drawPolygon(rectVerts, 4, {0.f, 0.f, 0.f, 0.f}, 1.5f, {0.f, 0.f, 0.f, 1.f});
 
         auto menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
         this->addChild(menu);
 
-        m_triggerBtn = CCMenuItemSpriteExtra::create(
+        auto btn = CCMenuItemSpriteExtra::create(
             draw, this, menu_selector(StudioTriggerOverlay::onOpenStudio)
         );
         auto winSize = CCDirector::sharedDirector()->getWinSize();
-        m_triggerBtn->setPosition({26.f, winSize.height - 26.f});
-        menu->addChild(m_triggerBtn);
+        btn->setPosition({26.f, winSize.height - 26.f});
+        menu->addChild(btn);
 
         return true;
     }
+
+    void onOpenStudio(CCObject*) {
+        if (auto existing = CCScene::get()->getChildByID("minibot-studio-popup")) {
+            existing->removeFromParent();
+            return;
+        }
+        if (auto pl = PlayLayer::get()) {
+            pl->pauseGame(false);
+        }
+        if (auto popup = MiniBotStudioPopup::create()) {
+            popup->setID("minibot-studio-popup");
+            popup->show();
+        }
+    }
+
+public:
+    static StudioTriggerOverlay* create() {
+        auto ret = new StudioTriggerOverlay();
+        if (ret && ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        CC_SAFE_DELETE(ret);
+        return nullptr;
+    }
+};
 
     void onOpenStudio(CCObject*) {
         if (auto popup = MiniBotStudioPopup::create()) {
@@ -661,7 +741,7 @@ class $modify(MiniBotSchedulerHook, cocos2d::CCScheduler) {
             CCScheduler::update(1.0f / 240.0f);
             return;
         }
-        float baseDt = g_state.lock240Tps ? (1.0f / 240.0f) : dt;
+               float baseDt = g_state.physicsBypass ? (1.0f / g_state.physicsTps) : (g_state.lock240Tps ? (1.0f / 240.0f) : dt);
         CCScheduler::update(baseDt * g_state.speedhack);
     }
 };
