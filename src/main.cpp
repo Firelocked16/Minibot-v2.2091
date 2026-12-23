@@ -607,8 +607,8 @@ class $modify(MiniBotPlayLayerHook, PlayLayer) {
         bool m_collidedThisTick = false;
     };
 
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+       bool init(GJGameLevel* level, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, dontCreateObjects)) return false;
 
         using namespace minibot;
         g_state.currentTick = 0;
@@ -654,11 +654,7 @@ class $modify(MiniBotPlayLayerHook, PlayLayer) {
             while (g_state.playbackCursor < actions.size() &&
                    actions[g_state.playbackCursor].tick <= g_state.currentTick) {
                 auto const& act = actions[g_state.playbackCursor];
-                if (act.down) {
-                    this->pushButton(act.button, !act.player2);
-                } else {
-                    this->releaseButton(act.button, !act.player2);
-                }
+                                GJBaseGameLayer::handleButton(act.down, act.button, !act.player2);
                 ++g_state.playbackCursor;
             }
         }
